@@ -162,7 +162,7 @@ Entries marked **Unverified** are community reports for EA288/EDC17. Check them 
 pip install Pillow
 python -m dashpi run --sim --display png            # phone app on http://localhost:8080, frame in preview.png
 python -m dashpi run --sim --sim-at 250 --display png --once   # one frame mid-regen
-python -m unittest                                 # 53 tests, includes the HTTP API, SSE, the scanner, the LED and i18n
+python -m unittest                                 # 57 tests, includes the HTTP API, SSE, the scanner, the LED and i18n
 ```
 
 The simulator runs a 300 s loop: soot climbs from 6 to 18 g, then a 60 s regen burns it off.
@@ -256,6 +256,9 @@ I can't find a 2.5" Waveshare e-paper HAT. The nearest are the 2.13" (250x122: `
 current boards, `V3`/`V2` on older ones) and the 2.66" (296x152, `epd2in66`). Check the label on
 yours and set `display.epd_module`. The layout scales to whatever size the driver reports.
 
+- **Dark / inverted mode:** switch between **White** (default) and **Dark (inverted)** in
+  **Screens > Display** (or `display.invert: true` in config) for white text on a black
+  background at night; toggling performs a full refresh to clear ghosting.
 - **Orientation:** 0°/90°/180°/270°, settable from the phone. 90° and 270° are for a vertically
   mounted panel: the layout reflows into portrait (stacked rows, the unit drops under the big
   number) instead of just turning sideways.

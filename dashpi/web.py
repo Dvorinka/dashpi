@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 INDEX = Path(__file__).with_name("static") / "index.html"
 MAX_BODY = 64 * 1024
 EDITABLE = ("units", "regen", "screens", "pids", "led")
-EDITABLE_DISPLAY = ("rotate", "refresh_s", "language", "screen", "cycle_s", "regen_screen")
+EDITABLE_DISPLAY = ("rotate", "invert", "refresh_s", "language", "screen", "cycle_s", "regen_screen")
 
 
 class Shared:

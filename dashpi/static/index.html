@@ -344,6 +344,10 @@ const I18N = {
     "regen_soot_pid": "Soot sensor (for regeneration statistics)",
     "language": "Language",
     "units": "Units",
+    "display_mode": "E-paper mode",
+    "mode_light": "White",
+    "mode_dark": "Dark (inverted)",
+    "display_mode_note": "Dark mode inverts the panel to white text on a black background for night driving.",
     "orientation": "Orientation (how the panel is mounted)",
     "orientation_note": "90° and 270° are for a vertically mounted panel: the layout reflows into portrait.",
     "onboard_led": "Onboard LED",
@@ -499,6 +503,10 @@ const I18N = {
     "regen_soot_pid": "Senzor sazí (pro statistiky regenerací)",
     "language": "Jazyk",
     "units": "Jednotky",
+    "display_mode": "Režim displeje",
+    "mode_light": "Světlý",
+    "mode_dark": "Tmavý (invertovaný)",
+    "display_mode_note": "Tmavý režim invertuje panel na bílý text na černém pozadí pro noční jízdu.",
     "orientation": "Orientace (jak je displej namontován)",
     "orientation_note": "90° a 270° jsou pro svislou montáž: rozložení se přeskupí na výšku.",
     "onboard_led": "LED na desce",
@@ -737,7 +745,7 @@ async function save() {
   try {
     await api("/api/config", { method: "PUT", body: JSON.stringify({
       units: draft.units, regen: draft.regen, screens: draft.screens, pids: draft.pids, led: draft.led,
-      display: { rotate: d.rotate, refresh_s: d.refresh_s, language: d.language, screen: d.screen, cycle_s: d.cycle_s, regen_screen: d.regen_screen } }) });
+      display: { rotate: d.rotate, invert: Boolean(d.invert), refresh_s: d.refresh_s, language: d.language, screen: d.screen, cycle_s: d.cycle_s, regen_screen: d.regen_screen } }) });
     savedJson = JSON.stringify(draft);
     toast(t("saved"));
   } catch (e) {
@@ -864,6 +872,9 @@ function renderScreens() {
     h("label", { class: "f" }, t("units")),
     seg([["C", "°C"], ["F", "°F"]], draft.units.temperature || "C", (v) => { draft.units.temperature = v; changed(renderAll); }),
     seg([["km/h", "km/h"], ["mph", "mph"]], draft.units.speed || "km/h", (v) => { draft.units.speed = v; changed(renderAll); }),
+    h("label", { class: "f" }, t("display_mode")),
+    seg([[false, t("mode_light")], [true, t("mode_dark")]], Boolean(d.invert), (v) => { d.invert = v; changed(renderAll); }),
+    h("p", { class: "note" }, t("display_mode_note")),
     h("label", { class: "f" }, t("orientation")),
     seg([[0, "0°"], [90, "90°"], [180, "180°"], [270, "270°"]], d.rotate || 0, (v) => { d.rotate = v; changed(renderAll); }),
     h("p", { class: "note" }, t("orientation_note")),

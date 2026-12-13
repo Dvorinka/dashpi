@@ -8,10 +8,11 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace as NS
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 from dashpi.__main__ import expand
 from dashpi.bt import Candidate, LinkError, pick_chars, rank
@@ -452,6 +453,26 @@ class AppWithWeb(unittest.TestCase):
                 break
         self.assertEqual((cur["soot_calc"], cur["stat_count"]), ("Soot", "Count"))
 
+    def test_invert_edit_roundtrip_and_frame_flip(self):
+        def frame_mean():
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/frame.png", timeout=5) as r:
+                im = Image.open(BytesIO(r.read()))
+                return ImageStat.Stat(im).mean[0]
+
+        before = frame_mean()
+        self.assertGreater(before, 128)
+        status, _ = self.call("PUT", "/api/config", {"display": {"invert": True}})
+        self.assertEqual(status, 200)
+        self.assertIs(json.loads(self.path.read_text())["display"]["invert"], True)
+        after = before
+        for _ in range(30):
+            time.sleep(0.1)
+            after = frame_mean()
+            if after < 128:
+                break
+        self.assertLess(after, 128)
+        self.assertEqual(self.call("PUT", "/api/config", {"display": {"invert": "yes"}})[0], 400)
+
     def test_rejections(self):
         self.assertEqual(self.call("PUT", "/api/config", {"screens": []})[0], 400)
         self.assertEqual(self.call("PUT", "/api/config", {"units": {}}, ctype="text/plain")[0], 415)
@@ -671,6 +692,78 @@ class LanguageTests(unittest.TestCase):
         for p in cfg()["pids"]:
             if p.get("note"):
                 self.assertTrue(notes_cs.get(p["name"]), p["name"])
+
+
+class InvertModeTests(unittest.TestCase):
+    def test_validation_default_and_types(self):
+        c = cfg()
+        self.assertIs(c["display"]["invert"], False)
+        del c["display"]["invert"]
+        validate(c)
+        self.assertIs(c["display"]["invert"], False)
+        for val in (True, False):
+            c["display"]["invert"] = val
+            validate(c)
+        for bad in ("dark", 1, 0, None):
+            c = cfg()
+            c["display"]["invert"] = bad
+            with self.assertRaises(ValueError):
+                validate(c)
+
+    def test_render_invert_exact_complement_all_screens_and_offline(self):
+        c_white = cfg()
+        c_dark = cfg()
+        c_dark["display"]["invert"] = True
+        values = {"soot_calc": 19.2, "dpf_temp": 612, "coolant": 92, "rpm": 2150, "battery": 11.6,
+                  "stat_km_since": 120, "stat_h_since": 2.1, "stat_last_min": 11.0,
+                  "stat_avg_min": 12.0, "stat_count": 4, "stat_start_g": 17.0}
+        for size in ((250, 122), (122, 250)):
+            for screen, status in ((0, "LIVE"), (1, "LIVE"), (2, "LIVE"), (0, "NO LINK")):
+                snap = {"status": status, "values": values, "last": values}
+                white = render(snap, c_white, size, screen)
+                dark = render(snap, c_dark, size, screen)
+                self.assertEqual((dark.size, dark.mode), (size, "1"))
+                self.assertEqual(dark.tobytes(), ImageChops.invert(white).tobytes(), (size, screen, status))
+
+    def test_apply_invert_triggers_full_refresh(self):
+        from dashpi.app import App
+
+        class SpyDisplay:
+            size = (250, 122)
+            rotate = 0
+
+            def __init__(self):
+                self.calls = []
+
+            def show(self, img, full=False):
+                self.calls.append(full)
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.json"
+            c = cfg()
+            p.write_text(json.dumps(c))
+            spy = SpyDisplay()
+            app = App(c, str(p), sim=True, sim_at=100, display=spy, web=False)
+            app.source.drop_every = 0
+            try:
+                app.source.connect()
+                app.link_up = True
+                app.poller.values["soot_calc"] = (10.0, 1.0)
+                app._draw(1.0)
+                app.poller.values["soot_calc"] = (11.0, 2.0)
+                app._draw(2.0)
+                self.assertEqual(spy.calls, [True, False])
+
+                c2 = copy.deepcopy(c)
+                c2["display"]["invert"] = True
+                app._apply(c2)
+                app._draw(3.0)
+                self.assertEqual(spy.calls, [True, False, True])
+            finally:
+                app.source.close()
 
 
 if __name__ == "__main__":

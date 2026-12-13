@@ -174,6 +174,8 @@ def validate(cfg: dict) -> dict:
     disp = cfg.setdefault("display", {})
     if disp.get("rotate", 0) not in (0, 90, 180, 270):
         raise ValueError("display.rotate must be 0, 90, 180 or 270")
+    if not isinstance(disp.setdefault("invert", False), bool):
+        raise ValueError("display.invert must be true or false")
     if disp.setdefault("language", "en") not in LANGUAGES:
         raise ValueError("display.language must be en or cs")
     _num(disp, "refresh_s", 3, 1, 60, "display")

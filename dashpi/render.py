@@ -15,7 +15,7 @@ A value outside warn_above / warn_below is drawn inverted. Offline states get a 
 
 from functools import lru_cache
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from .icons import draw_icon
 from .library import sensor_label, sensor_title
@@ -398,9 +398,9 @@ def render(snap: dict, cfg: dict, size: tuple[int, int], screen: int = 0, regen:
     text = TEXT.get(lang, TEXT["en"])
     if snap["status"] in OFFLINE:
         _offline(d, W, H, snap, cfg, text, lang)
-        return img
-    sc = cfg["screens"][screen % len(cfg["screens"])]
-    if regen is None:  # standalone rendering (tests, previews); the main loop passes its hysteresis state
-        regen = regen_active(snap["values"], cfg.get("regen", {}))
-    (_focus if sc["type"] == "focus" else _tiles)(d, W, H, snap, cfg, sc, regen, text, lang)
-    return img
+    else:
+        sc = cfg["screens"][screen % len(cfg["screens"])]
+        if regen is None:  # standalone rendering (tests, previews); the main loop passes its hysteresis state
+            regen = regen_active(snap["values"], cfg.get("regen", {}))
+        (_focus if sc["type"] == "focus" else _tiles)(d, W, H, snap, cfg, sc, regen, text, lang)
+    return ImageChops.invert(img) if cfg["display"].get("invert", False) else img

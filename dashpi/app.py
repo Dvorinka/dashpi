@@ -135,12 +135,15 @@ class App:
 
     def _apply(self, new: dict) -> None:
         bt_changed = new["bluetooth"] != self.cfg["bluetooth"]
+        invert_changed = new["display"].get("invert", False) != self.cfg["display"].get("invert", False)
         self.cfg = new
         self.poller.reconfigure(new["pids"])
         if self.sim:
             self.source.configure(new["pids"])
         self.display.rotate = new["display"].get("rotate", 0)
         self.led.set_mode(new.get("led", {}).get("mode", "status"))
+        if invert_changed:
+            self.last_screen = None  # force a full e-paper refresh when flipping polarity
         self.next_render = 0.0
         if bt_changed and not self.sim:
             self._drop("adapter changed from the phone", time.monotonic())
