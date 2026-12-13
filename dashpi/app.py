@@ -1,0 +1,255 @@
+"""Main loop: find and keep the adapter, poll, pick the screen, draw, serve the phone."""
+
+import copy
+import logging
+import os
+import signal
+import socket
+import time
+
+from . import bt
+from .config import save_config
+from .elm327 import EcuOffline, Elm327, LinkError
+from .poller import Poller
+from .regenstats import RegenStats
+from .render import regen_active, render
+
+log = logging.getLogger("dashpi")
+
+STALL_S = 60.0  # link up, ECU on, yet nothing decoded for this long: re-initialise the adapter
+AUTO_TRY = 4  # adapters to try per search, best ranked first
+
+
+def sd_notify(msg: str) -> None:
+    """systemd Type=notify / WatchdogSec support without a dependency. No-op outside systemd."""
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.connect(addr)
+            s.sendall(msg.encode())
+    except OSError as e:
+        log.debug("sd_notify: %s", e)
+
+
+def screen_names(screen: dict) -> set[str]:
+    if screen["type"] == "focus":
+        return {screen["pid"], *screen.get("sub", [])}
+    return {*screen["main"], *screen.get("bottom", []), *([screen["top_right"]] if screen.get("top_right") else [])}
+
+
+class App:
+    def __init__(self, cfg: dict, config_path: str, sim: bool, sim_at: float, display, web: bool):
+        self.cfg, self.config_path, self.sim, self.display = cfg, config_path, sim, display
+        self.target: tuple[str, str, str] = ("", "", "")  # address, kind, name of the adapter in use
+        if sim:
+            from .sim import Simulator
+
+            self.source = Simulator(cfg["pids"], start_at=sim_at)
+        else:
+            self.source = Elm327(self._open_link, cfg["bluetooth"].get("timeout_s", 3.0), cfg["elm"].get("protocol", "6"))
+        self.poller = Poller(self.source, cfg["pids"], cfg["elm"].get("default_header", "7E0"))
+        stats_path = os.path.join(os.path.dirname(os.path.abspath(config_path)), "dashpi-stats.json")
+        self.stats = RegenStats(stats_path)
+        self.link_up = self.searching = False
+        self.backoff, self.next_connect, self.next_render = 2.0, 0.0, 0.0
+        self.last_frame, self.last_screen, self.last_beat = None, None, 0.0
+        self.shared = self.server = None
+        if web and cfg.get("web", {}).get("enabled", True):
+            from . import web as webapp
+
+            self.shared = webapp.Shared(cfg, config_path, sim)
+            w = cfg.get("web", {})
+            self.server = webapp.start(self.shared, w.get("host", "0.0.0.0"), w.get("port", 8080))
+
+    # ------------------------------------------------------------ adapter
+
+    def _open_link(self):
+        address, kind, _ = self.target
+        return bt.open_link(address, kind, self.cfg["bluetooth"].get("channel"))
+
+    def _remember(self, address: str, kind: str, name: str) -> None:
+        """Persist the adapter that worked, so the next boot connects straight to it."""
+        b = self.cfg["bluetooth"]
+        if (b.get("mac"), b.get("kind"), b.get("name")) == (address, kind, name):
+            return
+        new = copy.deepcopy(self.cfg)
+        new["bluetooth"].update(mac=address, kind=kind, name=name)
+        try:
+            save_config(self.config_path, new)
+        except OSError as e:
+            log.warning("could not remember adapter: %s", e)
+        self.cfg = new
+        if self.shared:
+            self.shared.set_config(new)
+        log.info("remembered adapter %s (%s, %s)", name or "?", address, kind)
+
+    def _connect(self) -> None:
+        if self.sim:
+            self.source.connect()
+            self.target = ("AA:BB:CC:00:11:22", "ble", "Vgate iCar Pro (sim)")
+            return
+        b = self.cfg["bluetooth"]
+        if b.get("mac"):
+            self.target = (b["mac"], b.get("kind", ""), b.get("name", ""))
+            self.source.connect()
+            self._remember(b["mac"], self.source.link.kind, b.get("name", ""))
+            return
+        self.searching = True
+        self._draw(time.monotonic(), force=True)
+        try:
+            cands = bt.scan()
+        finally:
+            self.searching = False
+        if not cands:
+            raise LinkError("no OBD adapter in range")
+        errors = []
+        for c in cands[:AUTO_TRY]:
+            self.target = (c.address, c.kind, c.name)
+            try:
+                self.source.connect()
+            except LinkError as e:
+                errors.append(f"{c.name or c.address}: {e}")
+                continue
+            self._remember(c.address, self.source.link.kind, c.name)
+            return
+        raise LinkError("adapters found but none answered as an ELM327: " + "; ".join(errors))
+
+    def _drop(self, why: str, now: float) -> None:
+        log.warning("link lost: %s", why)
+        self.source.close()
+        self.link_up, self.next_connect = False, now + 1.0
+
+    # ------------------------------------------------------------ config from the phone
+
+    def _apply(self, new: dict) -> None:
+        bt_changed = new["bluetooth"] != self.cfg["bluetooth"]
+        self.cfg = new
+        self.poller.reconfigure(new["pids"])
+        if self.sim:
+            self.source.configure(new["pids"])
+        self.display.rotate = new["display"].get("rotate", 0)
+        self.next_render = 0.0
+        if bt_changed and not self.sim:
+            self._drop("adapter changed from the phone", time.monotonic())
+            self.next_connect, self.backoff = 0.0, 2.0
+
+    def _run_jobs(self) -> None:
+        """Probe and adapter-search requests from the web thread, executed here so the adapter has one owner."""
+        for job in self.shared.take_jobs():
+            try:
+                if job["kind"] == "scan":
+                    cands = self.source.scan() if self.sim else bt.scan()
+                    job["result"] = {"adapters": [c.as_dict() for c in cands]}
+                elif not self.link_up:
+                    job["result"] = {"error": "no link to the adapter"}
+                else:
+                    resp = self.source.query(job["header"], job["cmd"])
+                    if resp is None:
+                        job["result"] = {"hex": None, "error": "no data (not supported, or negative response)"}
+                    elif isinstance(resp, str):
+                        job["result"] = {"text": resp.replace("\r", " ").replace(">", "").strip()}
+                    else:
+                        job["result"] = {"hex": resp.hex(" ").upper()}
+            except EcuOffline as e:
+                job["result"] = {"error": f"ECU offline: {e}"}
+            except LinkError as e:
+                job["result"] = {"error": str(e)}
+                if job["kind"] != "scan":
+                    self._drop(str(e), time.monotonic())
+            except Exception as e:  # a phone request must never take the display down
+                log.exception("web job failed")
+                job["result"] = {"error": f"internal error: {e}"}
+            finally:
+                job["done"].set()
+
+    # ------------------------------------------------------------ drawing
+
+    def _screen(self, now: float, regen: bool) -> int:
+        d = self.cfg["display"]
+        n = len(self.cfg["screens"])
+        if regen and d.get("regen_screen") is not None:
+            return d["regen_screen"] % n
+        if d.get("cycle_s"):
+            return int(now // d["cycle_s"]) % n
+        return d.get("screen", 0) % n
+
+    def _draw(self, now: float, force: bool = False) -> None:
+        snap = self.poller.snapshot(now, self.link_up, self.sim, self.searching)
+        regen = regen_active(snap["values"], self.cfg.get("regen", {}))
+        if snap["status"] in ("LIVE", "SIM"):  # never infer edges from stale or missing data
+            self.stats.update(now, time.time(), regen, snap["values"].get("speed"))
+            for n, v in self.stats.sensor_values().items():
+                if n in self.poller.next_due:  # only sensors still present in the config
+                    self.poller.values[n] = (v, now)
+            snap = self.poller.snapshot(now, self.link_up, self.sim, self.searching)
+        idx = self._screen(now, regen)
+        self.poller.focus = screen_names(self.cfg["screens"][idx]) | {
+            n for n in (self.cfg["regen"].get("pid"), self.cfg["regen"].get("temp_pid")) if n}
+        frame = render(snap, self.cfg, self.display.size, idx)
+        raw = frame.tobytes()
+        if force or raw != self.last_frame:  # e-paper: never redraw an identical frame
+            self.display.show(frame, full=idx != self.last_screen)
+            self.last_frame, self.last_screen = raw, idx
+        if self.shared:
+            adapter = {"address": self.target[0], "kind": self.target[1], "name": self.target[2],
+                       "version": getattr(self.source, "version", ""), "connected": self.link_up}
+            self.shared.publish(snap, frame, self.cfg, idx, regen, adapter)
+
+    # ------------------------------------------------------------ loop
+
+    def step(self) -> None:
+        now = time.monotonic()
+        if self.shared:
+            if new := self.shared.take_pending():
+                self._apply(new)
+            self.poller.all_fast = self.shared.viewers > 0
+        if not self.link_up and now >= self.next_connect:
+            try:
+                self._connect()
+                self.link_up, self.backoff = True, 2.0
+                self.poller.reset_link()
+            except LinkError as e:
+                log.warning("connect failed (%s), retry in %.0fs", e, self.backoff)
+                self.next_connect, self.backoff = time.monotonic() + self.backoff, min(self.backoff * 2, 30.0)
+        try:
+            if self.shared:
+                self._run_jobs()
+            if self.link_up:
+                self.poller.tick(now)
+                last = self.poller.last_data
+                if self.poller.ecu_ok and last and now - last > STALL_S:
+                    self._drop(f"no data for {STALL_S:.0f}s, re-initialising adapter", now)
+        except LinkError as e:
+            self._drop(str(e), now)
+        if now >= self.next_render:
+            self._draw(now)
+            self.next_render = now + self.cfg["display"].get("refresh_s", 2.0)
+        if now - self.last_beat > 10:
+            sd_notify("WATCHDOG=1")
+            self.last_beat = now
+
+    def run(self, once: bool = False) -> int:
+        stop = False
+
+        def _stop(*_):
+            nonlocal stop
+            stop = True
+
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
+        sd_notify("READY=1")
+        try:
+            while not stop:
+                self.step()
+                if once and self.last_frame is not None:
+                    break
+                time.sleep(0.1)
+        finally:
+            sd_notify("STOPPING=1")
+            self.display.close()
+            self.source.close()
+        return 0

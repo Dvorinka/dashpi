@@ -1,0 +1,260 @@
+"""Phone control: stdlib HTTP server in background threads, one static page, a JSON API, live push (SSE).
+
+The ELM327 belongs to the main loop. The web threads never touch it: config changes, probes and
+adapter searches are handed over through Shared and executed between polls.
+
+Security: anyone on the Pi's Wi-Fi can use this, so the network (WPA2 hotspot) is the boundary.
+Within it, every request to the car is checked against the read-only whitelist in config.py, and
+writes require Content-Type: application/json, which a foreign web page cannot send without a CORS
+preflight this server never answers.
+"""
+
+import copy
+import io
+import json
+import logging
+import queue
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .config import HEADER, MAC, PROBE_AT, save_config, valid_cmd, validate
+from .icons import ICONS, icon_png
+from .library import LIBRARY
+from .render import fmt, is_alert
+
+log = logging.getLogger(__name__)
+INDEX = Path(__file__).with_name("static") / "index.html"
+MAX_BODY = 64 * 1024
+EDITABLE = ("units", "regen", "screens", "pids")
+EDITABLE_DISPLAY = ("rotate", "refresh_s", "language", "screen", "cycle_s", "regen_screen")
+
+
+class Shared:
+    def __init__(self, cfg: dict, config_path: str, sim: bool):
+        self.cond = threading.Condition()
+        self.cfg, self.config_path, self.sim = cfg, config_path, sim
+        self.pending: dict | None = None
+        self.state_json = json.dumps({"status": "WAIT", "items": [], "v": 0})
+        self.frame, self.version, self.viewers = b"", 0, 0
+        self.jobs: queue.Queue = queue.Queue()
+
+    # --- web thread side ---
+    def config(self) -> dict:
+        with self.cond:
+            return copy.deepcopy(self.cfg)
+
+    def _commit(self, new: dict) -> dict:
+        validate(new)
+        save_config(self.config_path, new)
+        with self.cond:
+            self.cfg = self.pending = new
+        return new
+
+    def update_config(self, body: dict) -> dict:
+        """Merge the editable sections into the running config, validate, persist, hand to the main loop."""
+        new = self.config()
+        for key in EDITABLE:
+            if key in body:
+                new[key] = body[key]
+        for key in EDITABLE_DISPLAY:
+            if key in body.get("display", {}):
+                new["display"][key] = body["display"][key]
+        return self._commit(new)
+
+    def set_adapter(self, address: str, kind: str, name: str) -> dict:
+        new = self.config()
+        new["bluetooth"].update(mac=address, kind=kind, name=name)
+        return self._commit(new)
+
+    def submit(self, job: dict, timeout: float) -> dict:
+        job.update(done=threading.Event(), result=None)
+        self.jobs.put(job)
+        if not job["done"].wait(timeout):
+            return {"error": "timed out waiting for the adapter"}
+        return job["result"]
+
+    # --- main loop side ---
+    def set_config(self, cfg: dict) -> None:
+        with self.cond:
+            self.cfg = cfg
+
+    def take_pending(self) -> dict | None:
+        with self.cond:
+            cfg, self.pending = self.pending, None
+        return cfg
+
+    def take_jobs(self) -> list[dict]:
+        out = []
+        while True:
+            try:
+                out.append(self.jobs.get_nowait())
+            except queue.Empty:
+                return out
+
+    def publish(self, snap: dict, frame, cfg: dict, screen: int, regen: bool, adapter: dict) -> None:
+        units = cfg.get("units", {})
+        items = []
+        for p in cfg["pids"]:
+            if not p.get("enabled", True):
+                continue
+            v = snap["values"].get(p["name"])
+            health = snap["health"].get(p["name"], "waiting")
+            old = v is None and health == "stale"  # phone keeps the last reading, dimmed
+            text, unit = fmt(p, snap["last"].get(p["name"]) if old else v, units)
+            items.append({"name": p["name"], "label": p.get("label", p["name"]), "icon": p.get("icon", ""),
+                          "text": text, "unit": unit, "alert": is_alert(p, v), "verify": p.get("verify", False),
+                          "health": health, "old": old})
+        buf = io.BytesIO()
+        frame.convert("L").resize((frame.width * 2, frame.height * 2)).save(buf, "PNG")
+        png = buf.getvalue()
+        state = {"status": snap["status"], "regen": regen, "screen": screen, "items": items,
+                 "adapter": adapter, "supported": snap["supported"], "sim": self.sim}
+        with self.cond:
+            if png != self.frame:
+                self.frame, self.version = png, self.version + 1
+            state["v"] = self.version
+            new = json.dumps(state, ensure_ascii=False)
+            if new != self.state_json:
+                self.state_json = new
+                self.cond.notify_all()
+
+
+def make_handler(shared: Shared):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):  # keep journald quiet
+            log.debug(fmt, *args)
+
+        def _send(self, code: int, body: bytes, ctype: str, cache: bool = False) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code: int, obj) -> None:
+            self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json")
+
+        def _events(self) -> None:
+            """Server-sent events: push state whenever it changes, ping every 15 s to keep the socket alive."""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            with shared.cond:
+                shared.viewers += 1
+            last = None
+            try:
+                while True:
+                    with shared.cond:
+                        if shared.state_json == last:
+                            shared.cond.wait(15)
+                        state = shared.state_json
+                    self.wfile.write(b": ping\n\n" if state == last else f"data: {state}\n\n".encode())
+                    self.wfile.flush()
+                    last = state
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                with shared.cond:
+                    shared.viewers -= 1
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path == "/":
+                self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
+            elif path == "/api/events":
+                self._events()
+            elif path == "/api/state":
+                with shared.cond:
+                    body = shared.state_json.encode()
+                self._send(200, body, "application/json")
+            elif path == "/api/config":
+                self._json(200, {"config": shared.config(), "icons": list(ICONS)})
+            elif path == "/api/library":
+                self._json(200, {"library": LIBRARY})
+            elif path == "/frame.png":
+                with shared.cond:
+                    frame = shared.frame
+                if frame:
+                    self._send(200, frame, "image/png")
+                else:
+                    self._json(503, {"error": "no frame yet"})
+            elif path.startswith("/icon/") and path.endswith(".png") and path[6:-4] in ICONS:
+                self._send(200, icon_png(path[6:-4]), "image/png", cache=True)
+            else:
+                self._json(404, {"error": "not found"})
+
+        def _body(self) -> dict | None:
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                self._json(415, {"error": "send application/json"})
+                return None
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= MAX_BODY:
+                self._json(413, {"error": "body too large or empty"})
+                return None
+            try:
+                body = json.loads(self.rfile.read(n))
+            except ValueError:
+                self._json(400, {"error": "invalid JSON"})
+                return None
+            if not isinstance(body, dict):
+                self._json(400, {"error": "expected a JSON object"})
+                return None
+            return body
+
+        def _commit(self, fn) -> None:
+            try:
+                cfg = fn()
+            except (ValueError, TypeError, KeyError, AttributeError) as e:
+                return self._json(400, {"error": str(e)})
+            except OSError as e:
+                return self._json(500, {"error": f"could not save config: {e}"})
+            self._json(200, {"config": cfg})
+
+        def do_PUT(self):
+            if urlsplit(self.path).path != "/api/config":
+                return self._json(404, {"error": "not found"})
+            if (body := self._body()) is not None:
+                self._commit(lambda: shared.update_config(body))
+
+        def do_POST(self):
+            path = urlsplit(self.path).path
+            body = self._body()
+            if body is None:
+                return
+            if path == "/api/probe":
+                header = str(body.get("header", "7E0")).upper()
+                cmd = str(body.get("cmd", "")).upper().replace(" ", "")
+                if not HEADER.fullmatch(header) or not valid_cmd(cmd, PROBE_AT):
+                    return self._json(400, {"error": "read-only requests only: 01xx, 09xx, 22xxxx, ATRV, ATI, ATDP"})
+                self._json(200, {"header": header, "cmd": cmd, **shared.submit({"kind": "probe", "header": header, "cmd": cmd}, 15)})
+            elif path == "/api/adapter/scan":
+                self._json(200, shared.submit({"kind": "scan"}, 60))
+            elif path == "/api/adapter":
+                address = str(body.get("address", "")).upper()
+                kind = body.get("kind", "")
+                name = str(body.get("name", ""))[:64]
+                if address and not MAC.fullmatch(address):
+                    return self._json(400, {"error": "address must look like AA:BB:CC:DD:EE:FF"})
+                if kind not in ("", "classic", "ble"):
+                    return self._json(400, {"error": "kind must be classic or ble"})
+                self._commit(lambda: shared.set_adapter(address, kind if address else "", name if address else ""))
+            else:
+                self._json(404, {"error": "not found"})
+
+    return Handler
+
+
+def start(shared: Shared, host: str, port: int) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((host, port), make_handler(shared))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, name="web", daemon=True).start()
+    log.info("web app on http://%s:%d", host, server.server_address[1])
+    return server

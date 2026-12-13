@@ -1,0 +1,4 @@
+Pillow>=10.1
+# Optional, enables BLE adapters, adapter search and auto-pairing. On the Pi prefer: sudo apt install python3-bleak
+bleak>=0.19
+# On the Pi only: the Waveshare driver from its repo (see README), plus spidev and gpiozero.

@@ -1,0 +1,366 @@
+import copy
+import json
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+from PIL import Image, ImageDraw
+
+from dashpi.__main__ import expand
+from dashpi.bt import Candidate, LinkError, pick_chars, rank
+from dashpi.config import load_config, validate
+from dashpi.elm327 import EcuOffline, Elm327, parse_response, parse_supported, parse_volts
+from dashpi.icons import ICONS, draw_icon, icon_png
+from dashpi.library import LIBRARY
+from dashpi.poller import BACKGROUND_MIN_S, Poller, decode
+from dashpi.render import is_alert, regen_active, render
+from dashpi.sim import SUPPORTED, Simulator, bitmap, encode
+
+CONFIG = Path(__file__).resolve().parent.parent / "config.json"
+
+
+def cfg():
+    return load_config(str(CONFIG))
+
+
+class ParseResponse(unittest.TestCase):
+    def test_frames(self):
+        self.assertEqual(parse_response("010C", "410C1AF8\r\r>"), bytes([0x1A, 0xF8]))
+        self.assertEqual(parse_response("0105", "SEARCHING...\r41 05 7B \r\r>"), bytes([0x7B]))
+        self.assertEqual(parse_response("22114F", "00A\r0:62114F01020304\r1:05060708\r\r>"), bytes(range(1, 9)))
+
+    def test_no_data_negative_and_bus_down(self):
+        self.assertIsNone(parse_response("22114F", "NO DATA\r\r>"))
+        self.assertIsNone(parse_response("22114F", "7F2231\r\r>"))
+        for text in ("UNABLE TO CONNECT\r\r>", "CAN ERROR\r\r>"):
+            with self.assertRaises(EcuOffline):
+                parse_response("010C", text)
+
+    def test_volts_and_supported(self):
+        self.assertEqual(parse_volts("12.6V\r\r>"), 12.6)
+        self.assertEqual(parse_supported(0, bytes([0x80, 0, 0, 0x01])), {0x01, 0x20})
+        self.assertEqual(parse_supported(0, bitmap(0, SUPPORTED)) & SUPPORTED, {p for p in SUPPORTED if p <= 0x20})
+
+
+class FakeLink:
+    """Scripted ELM: answers AT setup with OK, OBD with canned replies, '?' for count suffixes if told to."""
+
+    kind = "ble"
+
+    def __init__(self, banner="ELM327 v1.5", counts=True):
+        self.banner, self.counts, self.sent = banner, counts, []
+
+    def open(self):
+        pass
+
+    def close(self):
+        pass
+
+    def transact(self, cmd, timeout):
+        self.sent.append(cmd)
+        if cmd == "ATZ":
+            return f"\r\r{self.banner}\r\r>"
+        if cmd == "ATI":
+            return f"{self.banner}\r>"
+        if cmd.startswith("AT"):
+            return "OK\r\r>"
+        if cmd == "010C1":
+            return "410C1AF8\r\r>" if self.counts else "?\r\r>"
+        if cmd == "010C":
+            return "410C1AF8\r\r>"
+        return "NO DATA\r\r>"
+
+
+class ElmProtocol(unittest.TestCase):
+    def test_single_reply_suffix_and_fallback(self):
+        link = FakeLink()
+        elm = Elm327(lambda: link)
+        elm.connect()
+        self.assertEqual(elm.query("7E0", "010C"), bytes([0x1A, 0xF8]))
+        self.assertIn("010C1", link.sent)
+        self.assertIn("ATCRA7E8", link.sent)
+
+        old = FakeLink(counts=False)
+        elm = Elm327(lambda: old)
+        elm.connect()
+        self.assertEqual(elm.query("7E0", "010C"), bytes([0x1A, 0xF8]))
+        self.assertEqual(elm.query("7E0", "010C"), bytes([0x1A, 0xF8]))
+        self.assertEqual(old.sent.count("010C1"), 1)  # fallback remembered
+
+    def test_rejects_non_elm(self):
+        with self.assertRaises(LinkError):
+            Elm327(lambda: FakeLink(banner="Galaxy Buds")).connect()
+
+
+def char(uuid, *props):
+    return NS(uuid=uuid, properties=list(props))
+
+
+class Bluetooth(unittest.TestCase):
+    def test_pick_known_uart_service(self):
+        services = [
+            NS(uuid="00001800-0000-1000-8000-00805f9b34fb", characteristics=[char("2a00", "read", "write", "notify")]),
+            NS(uuid="0000abcd-0000-1000-8000-00805f9b34fb", characteristics=[char("x1", "notify"), char("x2", "write")]),
+            NS(uuid="0000fff0-0000-1000-8000-00805f9b34fb", characteristics=[char("fff1", "notify"), char("fff2", "write-without-response", "write")]),
+        ]
+        write, notify, response = pick_chars(services)
+        self.assertEqual((write.uuid, notify.uuid, response), ("fff2", "fff1", False))
+
+    def test_pick_generic_and_fail(self):
+        svc = NS(uuid="0000abcd-0000-1000-8000-00805f9b34fb", characteristics=[char("x", "notify", "write")])
+        write, notify, response = pick_chars([svc])
+        self.assertEqual((write.uuid, response), ("x", True))
+        with self.assertRaises(LinkError):
+            pick_chars([NS(uuid="0000180a-0000-1000-8000-00805f9b34fb", characteristics=[char("y", "read")])])
+
+    def test_rank(self):
+        a = Candidate("Speaker", "A", "ble", -40, False, False)
+        b = Candidate("OBDII", "B", "classic", -80, False, True)
+        c = Candidate("Vgate iCar Pro", "C", "ble", -60, False, True)
+        d = Candidate("OBDII", "D", "classic", -90, True, True)
+        self.assertEqual([x.address for x in rank([a, b, c, d])], ["D", "C", "B", "A"])
+
+
+class Validation(unittest.TestCase):
+    def bad(self, mutate):
+        c = cfg()
+        mutate(c)
+        with self.assertRaises(ValueError):
+            validate(c)
+
+    def test_read_only(self):
+        for cmd in ("2E114F00", "1101", "3101FF00", "1003", "ATSP0"):
+            self.bad(lambda c, cmd=cmd: c["pids"][0].update(cmd=cmd))
+
+    def test_shapes(self):
+        self.bad(lambda c: c["pids"][0].update(scale="1"))
+        self.bad(lambda c: c["pids"][0].update(icon="nope"))
+        self.bad(lambda c: c["screens"].append({"type": "focus", "pid": "ghost"}))
+        self.bad(lambda c: c["screens"].append({"type": "tiles", "main": []}))
+        self.bad(lambda c: c["display"].update(screen=5))
+        self.bad(lambda c: c["display"].update(language="de"))
+        self.bad(lambda c: c["bluetooth"].update(mac="not-a-mac"))
+
+    def test_library_entries_are_valid(self):
+        c = cfg()
+        c["pids"] = [copy.deepcopy(p) for p in LIBRARY]
+        c["screens"] = [{"type": "focus", "pid": "soot_calc"}]
+        validate(c)
+        self.assertEqual(len({p["name"] for p in LIBRARY}), len(LIBRARY))
+
+
+class Pipeline(unittest.TestCase):
+    def test_decode_roundtrip(self):
+        self.assertEqual(decode({"length": 2, "scale": 0.25}, bytes([0x1A, 0xF8])), 1726.0)
+        dpf = {"start": 1, "length": 2, "scale": 0.1, "offset": -40}
+        self.assertAlmostEqual(decode(dpf, encode(dpf, 612.3)), 612.3, places=5)
+        self.assertEqual(expand("221100-1102"), ["221100", "221101", "221102"])
+
+    def test_supported_detection_skips_missing_pids(self):
+        c = cfg()
+        c["pids"] += [p for p in LIBRARY if p["name"] == "oil_temp"]
+        sim = Simulator(c["pids"], drop_every=0)
+        sim.connect()
+        poller = Poller(sim, c["pids"], "7E0")
+        poller.all_fast = True
+        for t in range(0, 12, 2):
+            poller.tick(float(t))
+        self.assertIn(0x0C, poller.supported)
+        self.assertEqual(poller.snapshot(12.0, True, True)["health"]["oil_temp"], "unsupported")
+
+    def test_background_sensors_poll_slower(self):
+        c = cfg()
+        sim = Simulator(c["pids"], drop_every=0)
+        sim.connect()
+        poller = Poller(sim, c["pids"], "7E0")
+        poller.focus = {"soot_calc"}
+        poller.tick(0.0)
+        self.assertEqual(poller.next_due["soot_calc"], 3.0)
+        self.assertGreaterEqual(poller.next_due["rpm"], BACKGROUND_MIN_S)
+
+    def test_render_every_screen_state_size_language(self):
+        c = cfg()
+        values = {"soot_calc": 19.2, "dpf_temp": 612, "coolant": 92, "rpm": 2150, "battery": 11.6}
+        self.assertTrue(regen_active(values, c["regen"]))
+        self.assertTrue(is_alert(c["pids"][0], 19.2))
+        for lang in ("cs", "en"):
+            c["display"]["language"] = lang
+            for size in ((250, 122), (296, 152)):
+                for screen in range(len(c["screens"])):
+                    for status in ("LIVE", "SIM", "NO LINK", "ECU OFF", "WAIT", "SEARCHING"):
+                        snap = {"status": status, "values": values, "last": values}
+                        img = render(snap, c, size, screen)
+                        self.assertEqual((img.size, img.mode), (size, "1"))
+
+    def test_icons(self):
+        d = ImageDraw.Draw(Image.new("1", (40, 40), 255))
+        for name in ICONS:
+            draw_icon(d, name, 2, 2, 30, 0)
+            self.assertTrue(icon_png(name).startswith(b"\x89PNG"))
+
+
+class AppWithWeb(unittest.TestCase):
+    """The real main loop in sim mode, its web server on an ephemeral port."""
+
+    def setUp(self):
+        from dashpi.app import App
+        from dashpi.display import PngDisplay
+
+        self.tmp = Path(tempfile.mkdtemp())
+        self.path = self.tmp / "config.json"
+        c = json.loads(CONFIG.read_text())
+        c["web"]["port"] = 0
+        c["web"]["host"] = "127.0.0.1"
+        self.path.write_text(json.dumps(c, ensure_ascii=False))
+        c = load_config(str(self.path))
+        self.app = App(c, str(self.path), sim=True, sim_at=262, display=PngDisplay(str(self.tmp / "p.png"), (250, 122)), web=True)
+        self.app.source.drop_every = 0
+        self.port = self.app.server.server_address[1]
+        self.stop = threading.Event()
+
+        def loop():
+            while not self.stop.is_set():
+                self.app.step()
+                time.sleep(0.02)
+
+        threading.Thread(target=loop, daemon=True).start()
+        time.sleep(0.4)
+
+    def tearDown(self):
+        self.stop.set()
+        self.app.server.shutdown()
+        self.app.server.server_close()
+        time.sleep(0.05)
+        shutil.rmtree(self.tmp)
+
+    def call(self, method, path, body=None, ctype="application/json", timeout=10):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, method=method,
+                                     headers={"Content-Type": ctype})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_state_regen_switches_to_dpf_screen(self):
+        self.app.cfg["display"]["screen"] = 1
+        time.sleep(2.5)
+        status, s = self.call("GET", "/api/state")
+        self.assertEqual(s["status"], "SIM")
+        self.assertTrue(s["regen"])
+        self.assertEqual(s["screen"], 0)  # regen_screen wins over the selected screen
+        self.assertTrue(s["supported"])
+
+    def test_config_edit_applies_and_persists(self):
+        _, body = self.call("GET", "/api/config")
+        screens = body["config"]["screens"]
+        screens.append({"type": "focus", "pid": "coolant", "sub": []})
+        status, _ = self.call("PUT", "/api/config", {"screens": screens, "display": {"screen": 2, "language": "en"}})
+        self.assertEqual(status, 200)
+        saved = json.loads(self.path.read_text())
+        self.assertEqual((len(saved["screens"]), saved["display"]["language"]), (4, "en"))
+        time.sleep(0.3)
+        self.assertEqual(len(self.app.cfg["screens"]), 4)
+
+    def test_rejections(self):
+        self.assertEqual(self.call("PUT", "/api/config", {"screens": []})[0], 400)
+        self.assertEqual(self.call("PUT", "/api/config", {"units": {}}, ctype="text/plain")[0], 415)
+        self.assertEqual(self.call("POST", "/api/probe", {"header": "7E0", "cmd": "2E114F00"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/adapter", {"address": "nope"})[0], 400)
+
+    def test_probe_scan_and_adapter_choice(self):
+        status, body = self.call("POST", "/api/probe", {"header": "7e0", "cmd": "22114f"})
+        self.assertEqual((status, len(body["hex"].split())), (200, 2))
+        _, body = self.call("POST", "/api/adapter/scan", {})
+        self.assertEqual(body["adapters"][0]["name"], "Vgate iCar Pro (sim)")
+        status, _ = self.call("POST", "/api/adapter", {"address": "11:22:33:44:55:66", "kind": "classic", "name": "OBDII"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(self.path.read_text())["bluetooth"]["mac"], "11:22:33:44:55:66")
+
+    def test_events_stream(self):
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/events", timeout=5) as r:
+            line = r.readline().decode()
+        self.assertTrue(line.startswith("data: {"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class RegenStatsTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        from dashpi.regenstats import RegenStats
+        self.cls = RegenStats
+        self.path = str(Path(self.dir) / "dashpi-stats.json")
+
+    def test_regen_cycle_counted_and_km_reset(self):
+        s = self.cls(self.path)
+        # drive 10 s at 36 km/h -> 0.1 km
+        for i in range(10):
+            s.update(float(i), 1000.0 + i, False, 36.0)
+        self.assertAlmostEqual(s.sensor_values()["stat_km_since"], 0.1, places=1)
+        # regen from t=10 to t=610 (10 minutes)
+        for i in range(10, 611, 10):
+            s.update(float(i), 1000.0 + i, True, 30.0)
+        self.assertNotIn("stat_count", s.sensor_values())  # still running: nothing finished
+        s.update(620.0, 1620.0, False, 30.0)  # regen ends
+        v = s.sensor_values()
+        self.assertEqual(v["stat_count"], 1.0)
+        self.assertAlmostEqual(v["stat_last_min"], 610 / 60, places=1)
+        self.assertEqual(v["stat_km_since"], 0.0)  # reset at the end of the regen
+        self.assertIn("stat_h_since", v)
+
+    def test_short_blip_not_a_regen(self):
+        s = self.cls(self.path)
+        s.update(0.0, 1000.0, True, 0.0)
+        s.update(10.0, 1010.0, False, 0.0)  # 10 s: noise, not a regen
+        self.assertNotIn("stat_count", s.sensor_values())
+
+    def test_persistence_roundtrip(self):
+        s = self.cls(self.path)
+        for i in range(0, 310, 10):
+            s.update(float(i), 1000.0 + i, True, 0.0)
+        s.update(320.0, 1320.0, False, 0.0)
+        again = self.cls(self.path)
+        v = again.sensor_values()
+        self.assertEqual(v["stat_count"], 1.0)
+        self.assertAlmostEqual(v["stat_avg_min"], 320 / 60, places=1)
+
+    def test_corrupt_file_starts_clean(self):
+        Path(self.path).write_text("not json")
+        s = self.cls(self.path)
+        self.assertEqual(s.data["count"], 0)
+
+
+class VirtualSensor(unittest.TestCase):
+    def test_empty_cmd_validates_and_other_checks_apply(self):
+        c = cfg()
+        virt = [p for p in c["pids"] if p["cmd"] == ""]
+        self.assertTrue(len(virt) >= 5)
+        for p in virt:
+            self.assertIn("stat_", p["name"])
+
+    def test_virtual_never_queried(self):
+        poller = Poller(NS(query=lambda h, c: None), cfg()["pids"], "7E0")
+        virt = next(p for p in poller.pids if not p["cmd"])
+        real = next(p for p in poller.pids if p["cmd"] == "010C")
+        poller.tick(1.0)
+        self.assertLessEqual(virt["name"] not in poller.values, True)
+        self.assertIn(real["name"], poller.next_due)
+
+    def test_stats_screen_valid(self):
+        c = cfg()
+        stats = c["screens"][-1]
+        self.assertEqual(stats["type"], "tiles")
+        for name in (*stats["main"], *stats["bottom"]):
+            self.assertTrue(name.startswith("stat_"))

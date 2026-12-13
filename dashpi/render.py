@@ -1,0 +1,320 @@
+"""Pillow layouts for a small 1-bit e-paper panel. Proportional, so 250x122 and 296x152 both work.
+
+Focus screen (one value, like a dedicated DPF gauge):     Tiles screen (several values):
+ ┌──────────────────────────────────┐                     ┌──────────────────────────────────┐
+ │           ZAPLNĚNÍ DPF           │  title              │ (bt) LIVE              [+] 14.2V │
+ │                                  │                     ├─────────────────┬────────────────┤
+ │             15.24g               │  big mono value     │ (dpf) SOOT  78% │ (temp) DPF     │
+ │ ███████████████████░░░░░░░  76%  │  bar to regen point │     14.0 g      │    412 °C      │
+ │ (temp) 412°C   (batt) 14.2V      │  sub values         ├────────┬────────┴───────┬───────┤
+ └──────────────────────────────────┘                     │ (t) 88°C│ (gauge) 1850  │  ...  │
+ During regen the bottom strip turns black: "PROBÍHÁ REGENERACE".
+
+A value outside warn_above / warn_below is drawn inverted. Offline states get a full-screen card.
+"""
+
+from functools import lru_cache
+
+from PIL import Image, ImageDraw, ImageFont
+
+from .icons import draw_icon
+
+SANS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf")
+MONO = ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Bold.ttf")
+BLACK, WHITE = 0, 255
+
+TEXT = {
+    "cs": {
+        "regen": "PROBÍHÁ REGENERACE", "regen_bar": "REGENERACE  NEVYPÍNAT", "last": "Naposledy:",
+        "NO LINK": ("link", "BEZ SPOJENÍ", "Adaptér nenalezen, zkouším znovu"),
+        "ECU OFF": ("engine", "MOTOR VYPNUT", "Zapalování vypnuto, adaptér čeká"),
+        "WAIT": ("engine", "PŘIPOJUJI", "Čekám na řídicí jednotku"),
+        "SEARCHING": ("link", "HLEDÁM", "Hledám OBD adaptér"),
+    },
+    "en": {
+        "regen": "REGENERATING", "regen_bar": "REGEN  KEEP DRIVING", "last": "Last:",
+        "NO LINK": ("link", "NO LINK", "Adapter not found, retrying"),
+        "ECU OFF": ("engine", "ECU OFF", "Ignition off, adapter idle"),
+        "WAIT": ("engine", "CONNECTING", "Waiting for the engine ECU"),
+        "SEARCHING": ("link", "SEARCHING", "Looking for an OBD adapter"),
+    },
+}
+OFFLINE = ("NO LINK", "ECU OFF", "WAIT", "SEARCHING")
+
+
+@lru_cache(maxsize=192)
+def font(size: int, mono: bool = False) -> ImageFont.FreeTypeFont:
+    for path in MONO if mono else SANS:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            pass
+    return ImageFont.load_default(size)  # Pillow >= 10.1 ships a scalable fallback
+
+
+def fit(d: ImageDraw.ImageDraw, text: str, max_w: float, max_h: float, start: int, mono: bool = False):
+    """Largest font (<= start px) whose baseline-anchored text fits max_w x max_h."""
+    for size in range(max(6, int(start)), 5, -1):
+        f = font(size, mono)
+        left, top, right, _ = d.textbbox((0, 0), text, font=f, anchor="ls")
+        if right - left <= max_w and -top <= max_h:
+            return f
+    return font(6, mono)
+
+
+def convert(value: float | None, unit: str, units: dict) -> tuple[float | None, str]:
+    if unit == "°C" and units.get("temperature") == "F":
+        return (None if value is None else value * 9 / 5 + 32), "°F"
+    if unit == "km/h" and units.get("speed") == "mph":
+        return (None if value is None else value * 0.621371), "mph"
+    return value, unit
+
+
+def fmt(pid: dict, value: float | None, units: dict) -> tuple[str, str]:
+    value, unit = convert(value, pid.get("unit", ""), units)
+    return ("--" if value is None else f"{value:.{pid.get('decimals', 0)}f}"), unit
+
+
+def is_alert(pid: dict, value: float | None) -> bool:
+    if value is None:
+        return False
+    hi, lo = pid.get("warn_above"), pid.get("warn_below")
+    return (hi is not None and value > hi) or (lo is not None and value < lo)
+
+
+def regen_active(values: dict, rule: dict) -> bool:
+    """Prefer a real regen-status sensor; otherwise infer from DPF temperature (active regen runs ~550-650 °C)."""
+    flag = values.get(rule.get("pid") or "")
+    if flag is not None:
+        return flag > 0
+    temp = values.get(rule.get("temp_pid") or "")
+    return temp is not None and temp >= rule.get("temp_c", 500)
+
+
+def title_of(screen: dict, pid: dict) -> str:
+    return (screen.get("title") or pid.get("title") or pid.get("label") or pid["name"]).upper()
+
+
+def _value(d, area, text, unit, fg, start, mono=False, unit_ratio=0.3):
+    """Value + smaller unit sharing one baseline, centred in area."""
+    x0, y0, x1, y1 = area
+    uf = font(max(8, round((y1 - y0) * unit_ratio)), mono)
+    uw = d.textlength(unit, font=uf) + 2 if unit else 0
+    vf = fit(d, text, x1 - x0 - uw, y1 - y0, start, mono)
+    vw = d.textlength(text, font=vf)
+    x = x0 + (x1 - x0 - vw - uw) / 2
+    d.text((x, y1), text, font=vf, fill=fg, anchor="ls")
+    if unit:
+        d.text((x + vw + 2, y1), unit, font=uf, fill=fg, anchor="ls")
+
+
+def _bar(d, box, frac, fg):
+    x0, y0, x1, y1 = box
+    d.rectangle(box, outline=fg, width=1)
+    if frac > 0:
+        d.rectangle((x0 + 2, y0 + 2, x0 + 2 + (x1 - x0 - 4) * frac, y1 - 2), fill=fg)
+    for q in (0.25, 0.5, 0.75):
+        tx = x0 + (x1 - x0) * q
+        d.line((tx, y0 - 2, tx, y0), fill=fg)
+
+
+def _frac(pid, value) -> float:
+    return 0.0 if value is None else max(0.0, min(1.0, value / pid["bar_max"]))
+
+
+# ---------------------------------------------------------------- focus screen
+
+
+def _focus(d, W, H, snap, cfg, screen, regen, text):
+    pids = {p["name"]: p for p in cfg["pids"]}
+    units, values = cfg.get("units", {}), snap["values"]
+    pid = pids[screen["pid"]]
+    v = values.get(pid["name"])
+    pad = max(3, round(H * 0.03))
+
+    # Title row; inverted with a warning icon when the value is out of range
+    th = round(H * 0.18)
+    alert = is_alert(pid, v)
+    fg = WHITE if alert else BLACK
+    if alert:
+        d.rectangle((0, 0, W - 1, th), fill=BLACK)
+        draw_icon(d, "warn", pad, 3, th - 6, WHITE)
+    tag = "SIM" if snap["status"] == "SIM" else ""
+    tag_w = d.textlength(tag, font=font(round(th * 0.45))) + pad if tag else 0
+    title = title_of(screen, pid)
+    side = max(tag_w, th if alert else 0)
+    tf = fit(d, title, W - 2 * pad - 2 * side, th * 0.62, round(th * 0.7), mono=True)
+    d.text((W / 2, th / 2 + 1), title, font=tf, fill=fg, anchor="mm")
+    if tag:
+        d.text((W - pad, th / 2), tag, font=font(round(th * 0.45)), fill=fg, anchor="rm")
+
+    # Bottom strip: regen notice, or the secondary values
+    sub = [pids[n] for n in screen.get("sub", [])]
+    sh = round(H * 0.2) if (regen or sub) else 0
+    if regen:
+        d.rectangle((0, H - sh, W - 1, H - 1), fill=BLACK)
+        s = sh - 8
+        msg = text["regen"]
+        mf = fit(d, msg, W - s - 4 * pad, s, s, mono=True)
+        total = s + pad + d.textlength(msg, font=mf)
+        x = (W - total) / 2
+        draw_icon(d, "flame", x, H - sh + 4, s, WHITE)
+        d.text((x + s + pad, H - sh / 2), msg, font=mf, fill=WHITE, anchor="lm")
+    elif sub:
+        cw = W / len(sub)
+        s = sh - 10
+        vf, uf = font(s + 2, True), font(round(s * 0.7), True)
+        for i, sp in enumerate(sub):  # icon + value as one group, centred in its cell
+            t, u = fmt(sp, values.get(sp["name"]), units)
+            iw = s + 4 if sp.get("icon") else 0
+            w = iw + d.textlength(t, font=vf) + d.textlength(u, font=uf)
+            x = i * cw + (cw - w) / 2
+            if iw:
+                draw_icon(d, sp["icon"], x, H - sh + 5, s, BLACK)
+            base = H - sh / 2 + (s + 2) * 0.36
+            d.text((x + iw, base), t, font=vf, fill=BLACK, anchor="ls")
+            d.text((x + iw + d.textlength(t, font=vf), base), u, font=uf, fill=BLACK, anchor="ls")
+        d.line((0, H - sh - 1, W, H - sh - 1), fill=BLACK, width=1)
+
+    # Fill bar toward the regen point
+    bottom = H - sh - pad - (2 if sh else 0)
+    if pid.get("bar_max"):
+        bh = max(7, round(H * 0.085))
+        frac = _frac(pid, v)
+        pct = "--" if v is None else f"{frac * 100:.0f}%"
+        pf = font(bh + 3, True)
+        pw = d.textlength("100%", font=pf)
+        _bar(d, (pad * 3, bottom - bh, W - pad * 3 - pw - 6, bottom), frac, BLACK)
+        d.text((W - pad * 3, bottom - bh / 2), pct, font=pf, fill=BLACK, anchor="rm")
+        bottom -= bh + 2 * pad + 3  # room for descenders (the "g") above the bar
+
+    t, u = fmt(pid, v, units)
+    area = (pad * 6, th + pad, W - pad * 6, bottom)
+    _value(d, area, t, u, BLACK, round((bottom - th) * 1.1), mono=True, unit_ratio=0.4)
+
+
+# ---------------------------------------------------------------- tiles screen
+
+
+def _hero(d, box, pid, value, units):
+    x0, y0, x1, y1 = box
+    h = y1 - y0
+    alert = is_alert(pid, value)
+    fg = WHITE if alert else BLACK
+    if alert:
+        d.rectangle(box, fill=BLACK)
+    pad = max(3, round(h * 0.07))
+    lab = max(9, round(h * 0.19))
+    lx = x0 + pad + 1
+    if pid.get("icon"):
+        draw_icon(d, pid["icon"], lx, y0 + pad, lab, fg)
+        lx += lab + 3
+    d.text((lx, y0 + pad + lab / 2), pid.get("label", pid["name"]).upper(), font=font(lab), fill=fg, anchor="lm")
+    bottom = y1 - pad
+    if pid.get("bar_max"):
+        bh = max(6, round(h * 0.13))
+        frac = _frac(pid, value)
+        d.text((x1 - pad - 1, y0 + pad + lab / 2), "--" if value is None else f"{frac * 100:.0f}%",
+               font=font(lab), fill=fg, anchor="rm")
+        _bar(d, (x0 + pad + 2, bottom - bh, x1 - pad - 2, bottom), frac, fg)
+        bottom -= bh + pad
+    t, u = fmt(pid, value, units)
+    area = (x0 + 2 * pad, y0 + pad + lab + pad, x1 - 2 * pad, bottom)
+    _value(d, area, t, u, fg, start=round((area[3] - area[1]) * 1.35))
+
+
+def _compact(d, box, pid, value, units):
+    """Bottom-row cell: icon instead of a text label, so the number gets the room."""
+    x0, y0, x1, y1 = box
+    h = y1 - y0
+    alert = is_alert(pid, value)
+    fg = WHITE if alert else BLACK
+    if alert:
+        d.rectangle(box, fill=BLACK)
+    pad = max(3, round(h * 0.12))
+    s = round(h * 0.5)
+    if pid.get("icon"):
+        draw_icon(d, pid["icon"], x0 + pad + 1, y0 + (h - s) / 2, s, fg)
+    else:
+        lab = pid.get("label", pid["name"])[:4].upper()
+        d.text((x0 + pad + 1, y0 + h / 2), lab, font=font(round(h * 0.26)), fill=fg, anchor="lm")
+        s = d.textlength(lab, font=font(round(h * 0.26)))
+    t, u = fmt(pid, value, units)
+    _value(d, (x0 + pad + s + 4, y0 + pad, x1 - pad, y1 - pad - 1), t, u, fg, start=h)
+
+
+def _tiles(d, W, H, snap, cfg, screen, regen, text):
+    pids = {p["name"]: p for p in cfg["pids"]}
+    units, values = cfg.get("units", {}), snap["values"]
+    bar = round(H * (0.2 if regen else 0.15))
+    s = bar - 6
+    d.rectangle((0, 0, W - 1, bar - 1), fill=BLACK)
+    if regen:
+        draw_icon(d, "flame", 4, 3, s, WHITE)
+        msg = text["regen_bar"]
+        d.text((s + 10, bar / 2), msg, font=fit(d, msg, W - s - 16, s, s), fill=WHITE, anchor="lm")
+    else:
+        draw_icon(d, "link", 3, 3, s, WHITE)
+        d.text((s + 7, bar / 2), snap["status"], font=font(s), fill=WHITE, anchor="lm")
+        right = screen.get("top_right")
+        if right in pids:
+            v = values.get(right)
+            t, u = fmt(pids[right], v, units)
+            tw = d.textlength(t + u, font=font(s))
+            d.text((W - 4, bar / 2), t + u, font=font(s), fill=WHITE, anchor="rm")
+            icon = "warn" if is_alert(pids[right], v) else pids[right].get("icon", "")
+            draw_icon(d, icon, W - 8 - tw - s, 3, s, WHITE)
+
+    bottom_row = screen.get("bottom", [])
+    split = H - round(H * 0.3) if bottom_row else H
+    for row, (top, bot), cell in ((screen["main"], (bar, split), _hero), (bottom_row, (split, H), _compact)):
+        n = len(row)
+        for i, name in enumerate(row):
+            x0, x1 = round(i * W / n), round((i + 1) * W / n)
+            cell(d, (x0, top, x1, bot), pids[name], values.get(name), units)
+            if i:
+                d.line((x0, top, x0, bot), fill=BLACK, width=2)
+    if bottom_row:
+        d.line((0, split, W, split), fill=BLACK, width=2)
+
+
+# ---------------------------------------------------------------- offline card
+
+
+def _offline(d, W, H, snap, cfg, text):
+    icon, title, sub = text[snap["status"]]
+    s = round(H * 0.4)
+    draw_icon(d, icon, round(W * 0.05), round(H * 0.12), s, BLACK)
+    tx = round(W * 0.05) + s + round(W * 0.05)
+    d.text((tx, H * 0.3), title, font=fit(d, title, W - tx - 4, H * 0.22, round(H * 0.24)), fill=BLACK, anchor="ls")
+    d.text((tx, H * 0.48), sub, font=fit(d, sub, W - tx - 4, H * 0.1, round(H * 0.1)), fill=BLACK, anchor="ls")
+    # Last known DPF values, so a glance still tells you where the filter was.
+    pids = {p["name"]: p for p in cfg["pids"]}
+    first = cfg["screens"][0]
+    names = [first["pid"]] if first["type"] == "focus" else first["main"][:2]
+    if temp := cfg.get("regen", {}).get("temp_pid"):
+        names.append(temp)
+    parts = []
+    for name in dict.fromkeys(names):
+        v = snap.get("last", {}).get(name)
+        if name in pids and v is not None:
+            t, u = fmt(pids[name], v, cfg.get("units", {}))
+            parts.append(f"{pids[name].get('label', name)} {t}{u}")
+    if parts:
+        d.line((0, H * 0.66, W, H * 0.66), fill=BLACK, width=2)
+        line = text["last"] + " " + "   ".join(parts)
+        d.text((W / 2, H * 0.83), line, font=fit(d, line, W - 12, H * 0.16, round(H * 0.16)), fill=BLACK, anchor="mm")
+
+
+def render(snap: dict, cfg: dict, size: tuple[int, int], screen: int = 0) -> Image.Image:
+    W, H = size
+    img = Image.new("1", size, WHITE)
+    d = ImageDraw.Draw(img)
+    text = TEXT[cfg["display"].get("language", "cs")]
+    if snap["status"] in OFFLINE:
+        _offline(d, W, H, snap, cfg, text)
+        return img
+    sc = cfg["screens"][screen % len(cfg["screens"])]
+    regen = regen_active(snap["values"], cfg.get("regen", {}))
+    (_focus if sc["type"] == "focus" else _tiles)(d, W, H, snap, cfg, sc, regen, text)
+    return img

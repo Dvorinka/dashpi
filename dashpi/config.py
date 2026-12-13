@@ -1,0 +1,169 @@
+"""Config load, validation and atomic save. The web app writes through validate(), so it is the trust boundary."""
+
+import json
+import os
+import re
+from pathlib import Path
+
+from .icons import ICONS
+
+# Read-only diagnostic services only: mode 01 (live data), 09 (vehicle info), 22 (UDS read DID).
+# Anything that writes, resets or runs routines on the ECU (2E, 31, 11, 10, ...) is rejected.
+READ_CMD = re.compile(r"0[19][0-9A-F]{2}|22[0-9A-F]{4}")
+PID_AT = {"ATRV"}
+PROBE_AT = {"ATRV", "ATI", "ATDP"}
+HEADER = re.compile(r"[0-7][0-9A-F]{2}")  # 11-bit CAN ID
+NAME = re.compile(r"[a-z0-9_]{1,24}")
+MAC = re.compile(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}")
+LANGUAGES = ("cs", "en")
+MAX_SCREENS = 8
+
+
+def load_config(path: str) -> dict:
+    return validate(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def save_config(path: str, cfg: dict) -> None:
+    """Write-then-rename so a power cut mid-save leaves the old file intact."""
+    p = Path(path)
+    tmp = p.with_name(p.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, p)
+
+
+def valid_cmd(cmd: str, at_allowed: set[str]) -> bool:
+    return bool(READ_CMD.fullmatch(cmd)) or cmd in at_allowed
+
+
+def _num(d: dict, key: str, default, lo: float, hi: float, where: str):
+    v = d.get(key, default)
+    if v is None and default is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+        raise ValueError(f"{where}: {key} must be a number in {lo}..{hi}, got {v!r}")
+    return v
+
+
+def _str(d: dict, key: str, max_len: int, where: str) -> str:
+    v = d.get(key, "")
+    if not isinstance(v, str) or len(v) > max_len:
+        raise ValueError(f"{where}: {key} must be text up to {max_len} chars")
+    return v
+
+
+def _names(d: dict, key: str, lo: int, hi: int, where: str) -> list:
+    v = d.get(key, [])
+    if not isinstance(v, list) or not lo <= len(v) <= hi or not all(isinstance(x, str) for x in v):
+        raise ValueError(f"{where}: {key} needs {lo}..{hi} sensors")
+    return v
+
+
+def validate_pid(p: dict) -> dict:
+    if not isinstance(p, dict):
+        raise ValueError("each sensor must be an object")
+    name = p.get("name")
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise ValueError(f"sensor name must be lowercase letters, digits or _ (got {name!r})")
+    where = f"sensor {name}"
+    p["cmd"] = cmd = str(p.get("cmd", "")).upper().replace(" ", "")
+    if cmd and not valid_cmd(cmd, PID_AT):
+        raise ValueError(f"{where}: request must be a read (01xx, 09xx, 22xxxx) or ATRV, got {cmd!r}")
+    if "header" in p:
+        p["header"] = str(p["header"]).upper()
+        if not HEADER.fullmatch(p["header"]):
+            raise ValueError(f"{where}: header must be an 11-bit CAN ID like 7E0")
+    _num(p, "start", 0, 0, 32, where)
+    _num(p, "length", 1, 1, 4, where)
+    _num(p, "scale", 1, -1e6, 1e6, where)
+    _num(p, "offset", 0, -1e6, 1e6, where)
+    _num(p, "decimals", 0, 0, 3, where)
+    _num(p, "interval_s", 3, 0.5, 600, where)
+    for opt in ("stale_s", "warn_above", "warn_below", "bar_max"):
+        _num(p, opt, None, -1e6, 1e6, where)
+    if p.get("bar_max") is not None and p["bar_max"] <= 0:
+        raise ValueError(f"{where}: bar_max must be above 0")
+    for flag in ("signed", "enabled", "verify"):
+        if not isinstance(p.get(flag, False), bool):
+            raise ValueError(f"{where}: {flag} must be true or false")
+    _str(p, "label", 10, where)
+    _str(p, "title", 24, where)
+    _str(p, "unit", 8, where)
+    _str(p, "note", 400, where)
+    _str(p, "group", 16, where)
+    if p.get("icon", "") not in ("", *ICONS):
+        raise ValueError(f"{where}: unknown icon {p['icon']!r}")
+    p.pop("titles", None)  # library-only field
+    return p
+
+
+def validate_screen(s: dict, i: int, enabled: set[str]) -> dict:
+    where = f"screen {i + 1}"
+    if not isinstance(s, dict) or s.get("type") not in ("focus", "tiles"):
+        raise ValueError(f"{where}: type must be focus or tiles")
+    _str(s, "title", 24, where)
+    if s["type"] == "focus":
+        names = [s.get("pid")] + _names(s, "sub", 0, 3, where)
+    else:
+        names = _names(s, "main", 1, 3, where) + _names(s, "bottom", 0, 4, where)
+        if s.get("top_right"):
+            names.append(s["top_right"])
+    for name in names:
+        if name not in enabled:
+            raise ValueError(f"{where} shows {name!r}, which is unknown or switched off")
+    return s
+
+
+def validate(cfg: dict) -> dict:
+    pids = cfg.get("pids")
+    if not isinstance(pids, list) or not 1 <= len(pids) <= 40:
+        raise ValueError("pids must be a list of 1..40 sensors")
+    names = set()
+    for p in pids:
+        validate_pid(p)
+        if p["name"] in names:
+            raise ValueError(f"duplicate sensor name {p['name']!r}")
+        names.add(p["name"])
+    enabled = {p["name"] for p in pids if p.get("enabled", True)}
+
+    screens = cfg.get("screens")
+    if not isinstance(screens, list) or not 1 <= len(screens) <= MAX_SCREENS:
+        raise ValueError(f"screens must be a list of 1..{MAX_SCREENS}")
+    for i, s in enumerate(screens):
+        validate_screen(s, i, enabled)
+
+    regen = cfg.setdefault("regen", {})
+    _num(regen, "temp_c", 500, 100, 1000, "regen")
+    for key in ("pid", "temp_pid"):
+        if regen.get(key) and regen[key] not in enabled:
+            regen[key] = ""  # a switched-off sensor simply stops feeding regen detection
+
+    units = cfg.setdefault("units", {})
+    if units.get("temperature", "C") not in ("C", "F") or units.get("speed", "km/h") not in ("km/h", "mph"):
+        raise ValueError("units: temperature C|F, speed km/h|mph")
+
+    disp = cfg.setdefault("display", {})
+    if disp.get("rotate", 0) not in (0, 180):
+        raise ValueError("display.rotate must be 0 or 180")
+    if disp.setdefault("language", "cs") not in LANGUAGES:
+        raise ValueError("display.language must be cs or en")
+    _num(disp, "refresh_s", 3, 1, 60, "display")
+    _num(disp, "full_refresh_every", 50, 1, 1000, "display")
+    _num(disp, "full_refresh_s", 600, 30, 86400, "display")
+    _num(disp, "cycle_s", 0, 0, 3600, "display")
+    _num(disp, "screen", 0, 0, len(screens) - 1, "display")
+    _num(disp, "regen_screen", None, 0, len(screens) - 1, "display")
+
+    bt = cfg.setdefault("bluetooth", {})
+    bt["mac"] = str(bt.get("mac", "")).upper()
+    if bt["mac"] and not MAC.fullmatch(bt["mac"]):
+        raise ValueError("bluetooth.mac must look like AA:BB:CC:DD:EE:FF, or be empty for auto-search")
+    if bt.setdefault("kind", "") not in ("", "classic", "ble"):
+        raise ValueError("bluetooth.kind must be classic, ble or empty")
+    _str(bt, "name", 64, "bluetooth")
+    _num(bt, "channel", None, 1, 30, "bluetooth")
+    _num(bt, "timeout_s", 3.0, 0.5, 30, "bluetooth")
+    return cfg

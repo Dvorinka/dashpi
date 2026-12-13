@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f5f5f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121314" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>dashpi</title>
+<style>
+:root {
+  --bg: #f5f5f2; --card: #ffffff; --line: #e3e3de; --text: #1b1c1d; --muted: #6b6d70;
+  --accent: #1b1c1d; --on-accent: #ffffff; --warn: #b45309; --warn-bg: #fef3c7;
+  --ok: #15803d; --ok-bg: #dcfce7; --bad: #b91c1c; --bad-bg: #fee2e2; --field: #f0f0ec; --radius: 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121314; --card: #1c1d1f; --line: #2c2d30; --text: #ececea; --muted: #9a9b9e;
+    --accent: #ececea; --on-accent: #121314; --warn: #f59e0b; --warn-bg: #3a2a0c;
+    --ok: #4ade80; --ok-bg: #12301d; --bad: #f87171; --bad-bg: #3b1515; --field: #26272a;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding: 0 16px calc(92px + env(safe-area-inset-bottom));
+}
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 0 12px; }
+h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 22px 0 8px; font-weight: 600; }
+p { margin: 0; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 99px; font-size: 13px; font-weight: 600; background: var(--card); border: 1px solid var(--line); white-space: nowrap; }
+.chip::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.chip.ok::before { background: var(--ok); } .chip.bad::before { background: var(--bad); } .chip.busy::before { background: var(--warn); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+.ic { display: inline-block; width: 20px; height: 20px; flex: none; background: currentColor;
+  -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; }
+.panel { background: #d9d8d0; border-radius: 12px; padding: 10px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+.panel img { display: block; width: 100%; height: auto; aspect-ratio: 250 / 122; image-rendering: pixelated; border-radius: 2px; background: #fff; }
+.banner { display: flex; gap: 10px; align-items: center; margin-top: 12px; padding: 12px 14px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn); font-weight: 700; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tile .top { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.tile .val { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.tile .val small { font-size: 14px; font-weight: 600; color: var(--muted); margin-left: 3px; }
+.tile.alert { border-color: var(--warn); background: var(--warn-bg); }
+.tile.alert .top, .tile.alert .val small { color: var(--warn); }
+.tile .badge { align-self: flex-start; }
+.val.old, .live.old { opacity: 0.45; }
+.badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 99px; background: var(--field); color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.badge.warn { background: var(--warn-bg); color: var(--warn); } .badge.bad { background: var(--bad-bg); color: var(--bad); } .badge.ok { background: var(--ok-bg); color: var(--ok); }
+label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); font-weight: 600; min-width: 0; }
+input, select, textarea {
+  font: inherit; color: var(--text); background: var(--field); border: 1px solid transparent; border-radius: 10px;
+  padding: 10px 12px; width: 100%; min-height: 44px;
+}
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+.stack { display: grid; gap: 10px; }
+.hstack { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.seg { display: flex; background: var(--field); border-radius: 10px; padding: 3px; }
+.seg button { flex: 1; border: 0; background: none; color: var(--muted); font: inherit; font-weight: 600; padding: 9px 6px; border-radius: 8px; min-height: 40px; }
+.seg button.on { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.btn { font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 10px; padding: 10px 16px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.btn.danger { color: var(--bad); } .btn.sm { min-height: 36px; padding: 6px 12px; font-size: 14px; }
+.btn:disabled { opacity: .5; }
+.switch { position: relative; width: 46px; height: 28px; flex: none; }
+.switch input { position: absolute; opacity: 0; inset: 0; margin: 0; min-height: 0; z-index: 1; }
+.switch span { position: absolute; inset: 0; background: var(--line); border-radius: 99px; transition: background .15s; }
+.switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.switch input:checked + span { background: var(--ok); }
+.switch input:checked + span::after { transform: translateX(18px); }
+details.item { padding: 0; }
+details.item > summary { list-style: none; display: flex; align-items: center; gap: 12px; padding: 12px 14px; cursor: pointer; min-height: 56px; }
+details.item > summary::-webkit-details-marker { display: none; }
+summary .meta { flex: 1; min-width: 0; }
+summary .meta b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+summary .meta code, .mono { color: var(--muted); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+summary .live { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+details.item .body { padding: 14px; display: grid; gap: 10px; border-top: 1px solid var(--line); }
+.icons { display: flex; flex-wrap: wrap; gap: 6px; }
+.icons button { width: 44px; height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--field); color: var(--text); display: grid; place-items: center; }
+.icons button.on { border-color: var(--accent); background: var(--card); box-shadow: inset 0 0 0 1px var(--accent); }
+.note { font-size: 13px; color: var(--muted); }
+.bytes { display: flex; flex-wrap: wrap; gap: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.bytes span { background: var(--field); border-radius: 8px; padding: 4px 8px; text-align: center; min-width: 42px; }
+.bytes span i { display: block; font-style: normal; font-size: 10px; color: var(--muted); }
+.bytes span.sel { background: var(--accent); color: var(--on-accent); } .bytes span.sel i { color: var(--on-accent); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips button { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 99px; padding: 6px 12px; min-height: 36px; }
+.chips button.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.result { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.err { color: var(--bad); font-weight: 600; }
+.list { display: grid; gap: 1px; background: var(--line); border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); }
+.list > div { background: var(--card); display: flex; align-items: center; gap: 12px; padding: 10px 14px; min-height: 56px; }
+.list > div .meta { flex: 1; min-width: 0; }
+.list > div .meta b { display: block; }
+.sig { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; }
+.sig i { width: 4px; background: var(--line); border-radius: 1px; } .sig i.on { background: var(--text); }
+nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
+nav button { flex: 1; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 0 10px; display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 56px; }
+nav button.on { color: var(--text); }
+.toast { position: fixed; left: 12px; right: 12px; bottom: calc(68px + env(safe-area-inset-bottom)); display: none; align-items: center; gap: 10px; padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 6px 24px rgba(0,0,0,.14); z-index: 6; font-size: 14px; font-weight: 600; }
+.toast.show { display: flex; } .toast.err { color: var(--bad); border-color: var(--bad); }
+[hidden] { display: none !important; }
+@media (min-width: 640px) { body { max-width: 560px; margin: 0 auto; } .toast { max-width: 536px; margin: 0 auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>dashpi</h1>
+  <span class="chip" id="status" data-testid="status">...</span>
+</header>
+
+<!-- LIVE -->
+<section id="tab-live" data-testid="tab-live">
+  <div class="panel"><img id="frame" alt="Current e-paper screen" src="/frame.png"></div>
+  <div class="banner" id="regen" hidden><span class="ic" style="--i:url(/icon/flame.png)"></span><span>Regeneration running. Keep driving, do not switch off.</span></div>
+  <h2>Show on the display</h2>
+  <div class="chips" id="screen-chips" data-testid="screen-chips"></div>
+  <p class="note" id="screen-note" hidden style="margin-top:8px"></p>
+  <h2>Values</h2>
+  <div class="tiles" id="tiles"></div>
+</section>
+
+<!-- SCREENS -->
+<section id="tab-screens" hidden data-testid="tab-screens">
+  <h2>Screens</h2>
+  <div class="stack" id="screens"></div>
+  <p style="height:10px"></p>
+  <div class="hstack">
+    <button class="btn" id="add-focus" data-testid="add-focus">Add single-value screen</button>
+    <button class="btn" id="add-tiles">Add tiles screen</button>
+  </div>
+  <h2>Switching</h2>
+  <div class="card stack" id="switching"></div>
+  <h2>Regeneration detection</h2>
+  <div class="card stack" id="regen-cfg"></div>
+  <h2>Display</h2>
+  <div class="card stack" id="display-cfg"></div>
+</section>
+
+<!-- SENSORS -->
+<section id="tab-sensors" hidden data-testid="tab-sensors">
+  <h2>Your sensors</h2>
+  <div class="stack" id="sensors"></div>
+  <h2>Add more data</h2>
+  <div class="stack" id="library"></div>
+  <p style="height:10px"></p>
+  <button class="btn" id="add-custom" data-testid="add-custom">Custom sensor</button>
+</section>
+
+<!-- CAR -->
+<section id="tab-car" hidden data-testid="tab-car">
+  <h2>OBD adapter</h2>
+  <div class="card stack">
+    <div class="hstack" style="justify-content:space-between">
+      <div class="meta" style="min-width:0"><b id="ad-name">-</b><div class="mono" id="ad-detail"></div></div>
+      <span class="chip" id="ad-state">-</span>
+    </div>
+    <div class="hstack">
+      <button class="btn primary" id="ad-scan" data-testid="adapter-scan">Search for adapters</button>
+      <button class="btn" id="ad-forget">Forget, auto-search</button>
+    </div>
+    <p class="note">Classic Bluetooth adapters are paired automatically (PIN 1234 / 0000). BLE adapters such as the Vgate iCar Pro 4.0 need no pairing.</p>
+  </div>
+  <div class="list" id="ad-results" hidden style="margin-top:10px"></div>
+
+  <h2>Car</h2>
+  <div class="card stack"><p id="ecu-info" class="note">Waiting for the engine ECU.</p></div>
+
+  <h2>Read a value from the car</h2>
+  <div class="card stack">
+    <div class="row">
+      <label class="f">ECU header<input id="p-header" value="7E0" autocapitalize="characters" spellcheck="false"></label>
+      <label class="f">Request<input id="p-cmd" placeholder="22114F" autocapitalize="characters" spellcheck="false" data-testid="probe-cmd"></label>
+    </div>
+    <div class="chips" id="p-chips"></div>
+    <button class="btn primary" id="p-send" data-testid="probe-send">Send</button>
+    <p class="note">Read-only requests only (01xx, 09xx, 22xxxx, ATRV). 7E0 is the engine ECU.</p>
+  </div>
+  <div id="p-out" hidden>
+    <h2>Answer</h2>
+    <div class="card stack">
+      <div class="bytes" id="p-bytes"></div>
+      <p class="note" id="p-text"></p>
+      <div class="row3">
+        <label class="f">Start byte<input id="d-start" type="number" inputmode="numeric" value="0" min="0"></label>
+        <label class="f">Length<input id="d-length" type="number" inputmode="numeric" value="2" min="1" max="4"></label>
+        <label class="f">Signed<select id="d-signed"><option value="0">No</option><option value="1">Yes</option></select></label>
+      </div>
+      <div class="row">
+        <label class="f">Scale<input id="d-scale" type="number" inputmode="decimal" value="1" step="any"></label>
+        <label class="f">Offset<input id="d-offset" type="number" inputmode="decimal" value="0" step="any"></label>
+      </div>
+      <div class="result" id="d-result">--</div>
+      <button class="btn" id="p-save" data-testid="probe-save">Save as sensor</button>
+    </div>
+  </div>
+</section>
+
+<div class="toast" id="toast" data-testid="toast"></div>
+
+<nav>
+  <button data-tab="live" class="on"><span class="ic" style="--i:url(/icon/gauge.png)"></span>Live</button>
+  <button data-tab="screens"><span class="ic" style="--i:url(/icon/dpf.png)"></span>Screens</button>
+  <button data-tab="sensors"><span class="ic" style="--i:url(/icon/temp.png)"></span>Sensors</button>
+  <button data-tab="car"><span class="ic" style="--i:url(/icon/link.png)"></span>Car</button>
+</nav>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const TABS = ["live", "screens", "sensors", "car"];
+let draft = null, savedJson = "", icons = [], library = [], state = null, frameV = -1, probeBytes = [];
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "style") el.style.cssText = v;
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+const icon = (name) => h("span", { class: "ic", style: name ? `--i:url(/icon/${name}.png)` : "visibility:hidden" });
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { "Content-Type": "application/json" } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+  return body;
+}
+
+let toastTimer;
+function toast(msg, isErr = false, sticky = false) {
+  const t = $("toast");
+  t.textContent = msg; t.classList.toggle("err", isErr); t.classList.add("show");
+  clearTimeout(toastTimer);
+  if (!sticky) toastTimer = setTimeout(() => t.classList.remove("show"), isErr ? 6000 : 1400);
+}
+
+// ---------- tabs ----------
+function showTab(name) {
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x.dataset.tab === name));
+  for (const t of TABS) $(`tab-${t}`).hidden = t !== name;
+}
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
+  showTab(b.dataset.tab);
+  history.replaceState(null, "", "#" + b.dataset.tab);
+}));
+const tabFromHash = () => { const t = location.hash.slice(1); if (TABS.includes(t)) showTab(t); };
+window.addEventListener("hashchange", tabFromHash);
+
+// ---------- live state, pushed by the Pi ----------
+const HEALTH = { unsupported: ["Not in this car", "bad"], nodata: ["No data", "warn"], stale: ["Stale", "warn"], waiting: ["Waiting", ""] };
+
+function onState(s) {
+  state = s;
+  const chip = $("status");
+  chip.textContent = s.status;
+  chip.className = "chip " + (s.status === "LIVE" || s.status === "SIM" ? "ok" : s.status === "SEARCHING" || s.status === "WAIT" ? "busy" : "bad");
+  $("regen").hidden = !s.regen;
+  if (s.v !== frameV) { frameV = s.v; $("frame").src = "/frame.png?v=" + s.v; }
+  $("tiles").replaceChildren(...s.items.map((it) =>
+    h("div", { class: "card tile" + (it.alert ? " alert" : "") },
+      h("div", { class: "top" }, icon(it.icon), it.label),
+      h("div", { class: "val" + (it.old ? " old" : "") }, it.text, it.unit ? h("small", {}, it.unit) : null),
+      HEALTH[it.health] ? h("span", { class: "badge " + HEALTH[it.health][1] }, HEALTH[it.health][0]) : null)));
+  renderScreenChips();
+  renderAdapter();
+  updateSensorLive();
+}
+
+function connectEvents() {
+  const es = new EventSource("/api/events");
+  es.onmessage = (e) => onState(JSON.parse(e.data));
+  es.onerror = () => {
+    $("status").textContent = "Pi offline"; $("status").className = "chip bad";
+    es.close(); setTimeout(connectEvents, 3000);
+  };
+}
+
+// ---------- draft config, saved automatically ----------
+const enabled = () => draft.pids.filter((p) => p.enabled !== false);
+const labelOf = (name) => { const p = draft.pids.find((x) => x.name === name); return p ? (p.title || p.label || name) : name; };
+let saveTimer;
+
+function changed(rerender) {
+  if (rerender) rerender();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 700);
+}
+
+async function save() {
+  if (JSON.stringify(draft) === savedJson) return;
+  const d = draft.display;
+  try {
+    await api("/api/config", { method: "PUT", body: JSON.stringify({
+      units: draft.units, regen: draft.regen, screens: draft.screens, pids: draft.pids,
+      display: { rotate: d.rotate, refresh_s: d.refresh_s, language: d.language, screen: d.screen, cycle_s: d.cycle_s, regen_screen: d.regen_screen } }) });
+    savedJson = JSON.stringify(draft);
+    toast("Saved");
+  } catch (e) {
+    toast("Not saved: " + e.message, true, true);
+  }
+}
+
+function sensorSelect(value, optional, onchange, placeholder = "Empty") {
+  return h("select", { onchange: (e) => onchange(e.target.value) },
+    optional ? h("option", { value: "" }, placeholder) : null,
+    enabled().map((p) => h("option", { value: p.name, selected: p.name === value }, labelOf(p.name))));
+}
+
+function seg(options, value, onpick) {
+  return h("div", { class: "seg" }, options.map(([v, text]) =>
+    h("button", { type: "button", class: v === value ? "on" : "", onclick: () => onpick(v) }, text)));
+}
+
+function numField(label, obj, key, attrs = {}, optional = false) {
+  return h("label", { class: "f" }, label, h("input", {
+    type: "number", step: "any", inputmode: "decimal", value: obj[key] ?? "", placeholder: optional ? "off" : "", ...attrs,
+    oninput: (e) => {
+      const v = e.target.value.trim();
+      if (v === "" && optional) delete obj[key]; else obj[key] = Number(v);
+      changed();
+    },
+  }));
+}
+
+function textField(label, obj, key, attrs = {}, onInput = null) {
+  return h("label", { class: "f" }, label, h("input", {
+    value: obj[key] ?? "", spellcheck: "false", ...attrs,
+    oninput: (e) => {
+      const v = e.target.value;
+      if (!v && (key === "header" || key === "title")) delete obj[key]; else obj[key] = v;
+      if (onInput) onInput(v);
+      changed();
+    },
+  }));
+}
+
+// ---------- screens ----------
+function screenName(s, i) {
+  return `${i + 1}. ` + (s.type === "focus" ? (s.title || labelOf(s.pid)) : "Tiles: " + s.main.map((n) => (draft.pids.find((p) => p.name === n) || {}).label || n).join(", "));
+}
+
+function renderScreenChips() {
+  if (!draft) return;
+  const active = state ? state.screen : draft.display.screen;
+  $("screen-chips").replaceChildren(...draft.screens.map((s, i) =>
+    h("button", { type: "button", class: i === active ? "on" : "", onclick: () => {
+      draft.display.screen = i; draft.display.cycle_s = 0;
+      changed(renderAll);
+    } }, screenName(s, i))));
+  const forced = state && state.regen && draft.display.regen_screen != null;
+  $("screen-note").hidden = !forced;
+  if (forced) $("screen-note").textContent = `Regeneration running: the display stays on screen ${draft.display.regen_screen + 1} until it ends.`;
+}
+
+function slotList(list, max, min, onset) {
+  return Array.from({ length: max }, (_, i) =>
+    h("label", { class: "f" }, `Slot ${i + 1}`, sensorSelect(list[i] || "", i >= min, (v) => {
+      const next = [...list]; next[i] = v; onset(next.filter(Boolean));
+    })));
+}
+
+function screenCard(s, i) {
+  const body = h("div", { class: "body" });
+  if (s.type === "focus") {
+    s.sub = s.sub || [];
+    body.append(
+      h("label", { class: "f" }, "Main value", sensorSelect(s.pid, false, (v) => { s.pid = v; changed(renderAll); })),
+      textField("Title (empty = the sensor's title)", s, "title", { maxlength: 24, placeholder: labelOf(s.pid).toUpperCase() }),
+      h("p", { class: "note" }, "Small values along the bottom. Replaced by the regeneration notice while one runs."),
+      h("div", { class: "row3" }, slotList(s.sub, 3, 0, (n) => { s.sub = n; changed(renderAll); })));
+  } else {
+    body.append(
+      h("p", { class: "note" }, "Big tiles"),
+      h("div", { class: "row3" }, slotList(s.main, 3, 1, (n) => { s.main = n; changed(renderAll); })),
+      h("p", { class: "note" }, "Small tiles"),
+      h("div", { class: "row" }, slotList(s.bottom || [], 4, 0, (n) => { s.bottom = n; changed(renderAll); })),
+      h("label", { class: "f" }, "Status bar, right", sensorSelect(s.top_right || "", true, (v) => { s.top_right = v; changed(); })));
+  }
+  if (draft.screens.length > 1) body.append(h("button", { type: "button", class: "btn danger", onclick: () => {
+    draft.screens.splice(i, 1);
+    const d = draft.display, n = draft.screens.length;
+    if (d.screen >= n) d.screen = 0;
+    if (d.regen_screen != null && d.regen_screen >= n) d.regen_screen = 0;
+    changed(renderAll);
+  } }, "Delete screen"));
+  const active = state ? state.screen === i : draft.display.screen === i;
+  return h("details", { class: "card item" },
+    h("summary", {}, icon(s.type === "focus" ? "dpf" : "gauge"),
+      h("span", { class: "meta" }, h("b", {}, screenName(s, i)), h("code", {}, s.type === "focus" ? "single value" : "tiles")),
+      active ? h("span", { class: "badge ok" }, "On display") : null),
+    body);
+}
+
+function renderScreens() {
+  $("screens").replaceChildren(...draft.screens.map(screenCard));
+  const d = draft.display;
+  $("switching").replaceChildren(
+    h("label", { class: "f" }, "Rotate through screens"),
+    seg([[0, "Off"], [10, "10 s"], [30, "30 s"], [60, "1 min"]], d.cycle_s || 0, (v) => { d.cycle_s = v; changed(renderAll); }),
+    h("label", { class: "f" }, "When a regeneration starts, show",
+      h("select", { onchange: (e) => { d.regen_screen = e.target.value === "" ? null : Number(e.target.value); changed(); } },
+        h("option", { value: "", selected: d.regen_screen == null }, "Keep the current screen"),
+        draft.screens.map((s, i) => h("option", { value: i, selected: d.regen_screen === i }, screenName(s, i))))));
+  const r = draft.regen;
+  $("regen-cfg").replaceChildren(
+    h("label", { class: "f" }, "Regeneration status sensor (if you found its data ID)",
+      sensorSelect(r.pid || "", true, (v) => { r.pid = v; changed(); }, "None")),
+    h("label", { class: "f" }, "Otherwise use temperature from",
+      sensorSelect(r.temp_pid || "", true, (v) => { r.temp_pid = v; changed(); }, "None")),
+    numField("Regeneration at or above (°C)", r, "temp_c", { min: 100, max: 1000 }));
+  draft.units = draft.units || {};
+  $("display-cfg").replaceChildren(
+    h("label", { class: "f" }, "Display language"),
+    seg([["cs", "Čeština"], ["en", "English"]], d.language || "cs", (v) => { d.language = v; changed(renderAll); }),
+    h("label", { class: "f" }, "Units"),
+    seg([["C", "°C"], ["F", "°F"]], draft.units.temperature || "C", (v) => { draft.units.temperature = v; changed(renderAll); }),
+    seg([["km/h", "km/h"], ["mph", "mph"]], draft.units.speed || "km/h", (v) => { draft.units.speed = v; changed(renderAll); }),
+    h("label", { class: "f" }, "Mounting"),
+    seg([[0, "Normal"], [180, "Upside down"]], d.rotate || 0, (v) => { d.rotate = v; changed(renderAll); }),
+    numField("Redraw at most every (seconds)", d, "refresh_s", { min: 1, max: 60 }));
+}
+
+function addScreen(type) {
+  const first = enabled()[0]?.name;
+  draft.screens.push(type === "focus" ? { type, pid: first, sub: [] } : { type, main: [first], bottom: [] });
+  changed(renderAll);
+  $("screens").lastElementChild?.setAttribute("open", "");
+}
+$("add-focus").addEventListener("click", () => addScreen("focus"));
+$("add-tiles").addEventListener("click", () => addScreen("tiles"));
+
+// ---------- sensors ----------
+function dropRefs(name) {
+  for (const s of draft.screens) {
+    if (s.main) s.main = s.main.filter((n) => n !== name);
+    if (s.bottom) s.bottom = s.bottom.filter((n) => n !== name);
+    if (s.sub) s.sub = s.sub.filter((n) => n !== name);
+    if (s.top_right === name) s.top_right = "";
+  }
+  if (draft.regen.pid === name) draft.regen.pid = "";
+  if (draft.regen.temp_pid === name) draft.regen.temp_pid = "";
+}
+
+const liveSpans = {};
+function sensorCard(p, open) {
+  const sumLabel = h("b", {}, p.label || p.name);
+  const sumIcon = icon(p.icon);
+  const live = liveSpans[p.name] = h("span", { class: "live" });
+  const enabledBox = h("input", { type: "checkbox", checked: p.enabled !== false, "aria-label": "Enabled",
+    onclick: (e) => e.stopPropagation(),
+    onchange: (e) => { p.enabled = e.target.checked; if (!p.enabled) dropRefs(p.name); changed(renderScreens); } });
+  const iconRow = h("div", { class: "icons" }, ["", ...icons].map((name) =>
+    h("button", { type: "button", class: (p.icon || "") === name ? "on" : "", "aria-label": name || "no icon",
+      onclick: (e) => {
+        p.icon = name;
+        e.currentTarget.parentNode.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.currentTarget));
+        sumIcon.style.cssText = name ? `--i:url(/icon/${name}.png)` : "visibility:hidden";
+        changed();
+      } }, name ? icon(name) : "-")));
+  const body = h("div", { class: "body" },
+    h("div", { class: "row" }, textField("Short label", p, "label", { maxlength: 10 }, (v) => { sumLabel.textContent = v; }), textField("Unit", p, "unit", { maxlength: 8 })),
+    textField("Title on single-value screens", p, "title", { maxlength: 24 }),
+    h("label", { class: "f" }, "Icon"), iconRow,
+    h("div", { class: "row" }, textField("Request", p, "cmd", { autocapitalize: "characters" }), textField("ECU header", p, "header", { placeholder: "7E0", autocapitalize: "characters" })),
+    h("div", { class: "row3" }, numField("Start byte", p, "start", { min: 0 }), numField("Length", p, "length", { min: 1, max: 4 }), numField("Decimals", p, "decimals", { min: 0, max: 3 })),
+    h("div", { class: "row" }, numField("Scale", p, "scale"), numField("Offset", p, "offset")),
+    h("div", { class: "row" }, numField("Warn above", p, "warn_above", {}, true), numField("Warn below", p, "warn_below", {}, true)),
+    h("div", { class: "row" }, numField("Bar full at", p, "bar_max", {}, true), numField("Poll every (s)", p, "interval_s", { min: 0.5 })),
+    p.note ? h("p", { class: "note" }, p.note) : null,
+    h("button", { class: "btn danger", type: "button", onclick: () => {
+      if (!confirm(`Delete ${p.label || p.name}?`)) return;
+      draft.pids = draft.pids.filter((x) => x !== p);
+      dropRefs(p.name);
+      changed(renderAll);
+    } }, "Delete sensor"));
+  return h("details", { class: "card item", open },
+    h("summary", {}, sumIcon,
+      h("span", { class: "meta" }, sumLabel, h("code", {}, `${p.header || "7E0"} ${p.cmd}`), " ",
+        p.verify ? h("span", { class: "badge warn" }, "Unverified") : null, " ",
+        h("span", { class: "badge", "data-health": p.name, hidden: true })),
+      live, h("span", { class: "switch" }, enabledBox, h("span"))),
+    body);
+}
+
+function updateSensorLive() {
+  if (!state) return;
+  for (const it of state.items) {
+    if (liveSpans[it.name]) { liveSpans[it.name].textContent = it.text + (it.unit || ""); liveSpans[it.name].classList.toggle("old", it.old); }
+    const b = document.querySelector(`[data-health="${it.name}"]`);
+    if (b) {
+      const hv = HEALTH[it.health];
+      b.textContent = hv ? hv[0] : ""; b.className = "badge " + (hv ? hv[1] : ""); b.hidden = !hv;
+    }
+  }
+}
+
+function renderSensors(openName) {
+  for (const k of Object.keys(liveSpans)) delete liveSpans[k];
+  $("sensors").replaceChildren(...draft.pids.map((p) => sensorCard(p, p.name === openName)));
+  const have = new Set(draft.pids.map((p) => p.name));
+  const groups = {};
+  for (const item of library) (groups[item.group] = groups[item.group] || []).push(item);
+  const lang = draft.display.language || "cs";
+  $("library").replaceChildren(...Object.entries(groups).map(([g, items]) =>
+    h("details", { class: "card item" },
+      h("summary", {}, icon(items[0].icon), h("span", { class: "meta" }, h("b", {}, g),
+        h("code", {}, `${items.filter((i) => !have.has(i.name)).length} more available`))),
+      h("div", { class: "list", style: "border:0;border-radius:0;border-top:1px solid var(--line)" }, items.map((it) =>
+        h("div", {}, icon(it.icon),
+          h("span", { class: "meta" }, h("b", {}, it.titles[lang] || it.label), h("span", { class: "mono" }, it.cmd), " ",
+            it.verify ? h("span", { class: "badge warn" }, "Unverified") : null),
+          h("button", { type: "button", class: "btn sm", disabled: have.has(it.name), onclick: () => {
+            const { titles, ...p } = JSON.parse(JSON.stringify(it));
+            p.title = titles[lang] || ""; p.enabled = true;
+            draft.pids.push(p);
+            changed(() => renderAll(p.name));
+            toast(`Added ${p.label}`);
+          } }, have.has(it.name) ? "Added" : "Add")))))));
+  updateSensorLive();
+}
+
+function newCustom(fields) {
+  let n = 1;
+  while (draft.pids.some((p) => p.name === `custom_${n}`)) n++;
+  const p = { name: `custom_${n}`, label: `Custom ${n}`, icon: "gauge", cmd: "", header: "7E0",
+    length: 1, scale: 1, offset: 0, unit: "", decimals: 0, interval_s: 5, ...fields };
+  draft.pids.push(p);
+  renderAll(p.name);
+  if (p.cmd) changed();
+  showTab("sensors");
+}
+$("add-custom").addEventListener("click", () => newCustom({}));
+
+function renderAll(openName) {
+  if (!draft) return;
+  renderScreens(); renderSensors(typeof openName === "string" ? openName : undefined); renderScreenChips();
+}
+
+async function loadConfig() {
+  const [c, l] = await Promise.all([api("/api/config"), api("/api/library")]);
+  icons = c.icons; library = l.library; draft = c.config;
+  draft.regen = draft.regen || {};
+  savedJson = JSON.stringify(draft);
+  renderAll();
+}
+
+// ---------- car: adapter ----------
+function renderAdapter() {
+  const a = state && state.adapter;
+  if (!a) return;
+  $("ad-name").textContent = a.name || (a.address ? "OBD adapter" : "None chosen, searching automatically");
+  $("ad-detail").textContent = [a.address, a.kind === "ble" ? "Bluetooth LE" : a.kind === "classic" ? "Bluetooth Classic" : "", a.version].filter(Boolean).join(" · ");
+  $("ad-state").textContent = a.connected ? "Connected" : state.status === "SEARCHING" ? "Searching" : "Not connected";
+  $("ad-state").className = "chip " + (a.connected ? "ok" : state.status === "SEARCHING" ? "busy" : "bad");
+  const sup = state.supported || [];
+  $("ecu-info").textContent = sup.length
+    ? `The engine ECU reports ${sup.length} standard values. Sensors it lacks are skipped automatically.`
+    : "Waiting for the engine ECU (ignition on).";
+}
+
+function bars(rssi) {
+  const n = rssi == null ? 0 : rssi > -60 ? 4 : rssi > -70 ? 3 : rssi > -80 ? 2 : 1;
+  return h("span", { class: "sig", title: rssi == null ? "unknown" : `${rssi} dBm` },
+    [6, 9, 12, 14].map((ht, i) => h("i", { class: i < n ? "on" : "", style: `height:${ht}px` })));
+}
+
+$("ad-scan").addEventListener("click", async () => {
+  const btn = $("ad-scan"), out = $("ad-results");
+  btn.disabled = true; btn.textContent = "Searching, about 15 s...";
+  try {
+    const r = await api("/api/adapter/scan", { method: "POST", body: "{}" });
+    if (r.error) throw new Error(r.error);
+    out.hidden = false;
+    out.replaceChildren(...(r.adapters.length ? r.adapters.map((c) =>
+      h("div", {}, bars(c.rssi),
+        h("span", { class: "meta" }, h("b", {}, c.name || "Unnamed device"),
+          h("span", { class: "mono" }, `${c.address} · ${c.kind === "ble" ? "BLE" : "Classic"}${c.paired ? " · paired" : ""}`)),
+        h("button", { type: "button", class: "btn sm primary", onclick: async () => {
+          try {
+            await api("/api/adapter", { method: "POST", body: JSON.stringify({ address: c.address, kind: c.kind, name: c.name }) });
+            toast(`Connecting to ${c.name || c.address}`);
+            out.hidden = true;
+            await loadConfig();
+          } catch (e) { toast(e.message, true); }
+        } }, "Use"))) : [h("div", {}, h("span", { class: "meta note" }, "No OBD adapters found. Ignition on? Adapter plugged in?"))]));
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = "Search for adapters";
+  }
+});
+
+$("ad-forget").addEventListener("click", async () => {
+  if (!confirm("Forget this adapter and search automatically?")) return;
+  try { await api("/api/adapter", { method: "POST", body: JSON.stringify({ address: "" }) }); toast("Searching automatically"); await loadConfig(); }
+  catch (e) { toast(e.message, true); }
+});
+
+// ---------- car: probe ----------
+const CANDIDATES = [
+  ["22114F", "Soot calc (VAG)"], ["22208C", "Soot meas (VAG)"], ["22208B", "Soot alt (VAG)"], ["22207D", "Regen time (VAG)"],
+  ["017C", "DPF temp"], ["0178", "Exhaust temp"], ["017A", "DPF pressure"], ["0100", "Supported PIDs"], ["ATRV", "Adapter volts"],
+];
+$("p-chips").replaceChildren(...CANDIDATES.map(([cmd, text]) =>
+  h("button", { type: "button", onclick: () => { $("p-cmd").value = cmd; sendProbe(); } }, text)));
+
+function decodeProbe() {
+  const start = Number($("d-start").value) || 0, len = Number($("d-length").value) || 1;
+  const scale = Number($("d-scale").value), offset = Number($("d-offset").value) || 0;
+  document.querySelectorAll("#p-bytes span").forEach((s, i) => s.classList.toggle("sel", i >= start && i < start + len));
+  const slice = probeBytes.slice(start, start + len);
+  if (slice.length < len || !probeBytes.length) { $("d-result").textContent = "--"; return; }
+  let raw = slice.reduce((a, b) => a * 256 + b, 0);
+  if ($("d-signed").value === "1" && raw >= 2 ** (8 * len - 1)) raw -= 2 ** (8 * len);
+  const v = raw * (isNaN(scale) ? 1 : scale) + offset;
+  $("d-result").textContent = Number.isInteger(v) ? String(v) : v.toFixed(3);
+}
+["d-start", "d-length", "d-scale", "d-offset", "d-signed"].forEach((id) => $(id).addEventListener("input", decodeProbe));
+
+async function sendProbe() {
+  const btn = $("p-send");
+  btn.disabled = true; btn.textContent = "Asking the car...";
+  $("p-out").hidden = false; $("p-text").textContent = ""; $("p-text").className = "note";
+  try {
+    const r = await api("/api/probe", { method: "POST", body: JSON.stringify({ header: $("p-header").value, cmd: $("p-cmd").value }) });
+    probeBytes = r.hex ? r.hex.split(" ").map((x) => parseInt(x, 16)) : [];
+    $("p-bytes").replaceChildren(...probeBytes.map((b, i) => h("span", {}, h("i", {}, `#${i}`), b.toString(16).toUpperCase().padStart(2, "0"))));
+    if (r.text) $("p-text").textContent = r.text;
+    if (r.error) { $("p-text").textContent = r.error; $("p-text").className = "note err"; }
+  } catch (e) {
+    probeBytes = []; $("p-bytes").replaceChildren();
+    $("p-text").textContent = e.message; $("p-text").className = "note err";
+  } finally {
+    btn.disabled = false; btn.textContent = "Send";
+    decodeProbe();
+  }
+}
+$("p-send").addEventListener("click", sendProbe);
+$("p-save").addEventListener("click", () => newCustom({
+  cmd: $("p-cmd").value.toUpperCase().replace(/\s/g, ""), header: $("p-header").value.toUpperCase(),
+  start: Number($("d-start").value) || 0, length: Number($("d-length").value) || 1,
+  scale: Number($("d-scale").value) || 1, offset: Number($("d-offset").value) || 0,
+  signed: $("d-signed").value === "1", decimals: 2, verify: true,
+}));
+
+// ---------- boot ----------
+tabFromHash();
+loadConfig().catch((e) => toast("Could not load config: " + e.message, true, true));
+connectEvents();
+</script>
+</body>
+</html>

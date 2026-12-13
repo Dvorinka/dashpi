@@ -1,0 +1,216 @@
+{
+  "bluetooth": {
+    "mac": "",
+    "kind": "",
+    "name": "",
+    "timeout_s": 3.0
+  },
+  "elm": {
+    "protocol": "6",
+    "default_header": "7E0"
+  },
+  "display": {
+    "backend": "epd",
+    "epd_module": "epd2in13_V4",
+    "language": "cs",
+    "rotate": 0,
+    "refresh_s": 2,
+    "screen": 0,
+    "cycle_s": 0,
+    "regen_screen": 0,
+    "full_refresh_every": 60,
+    "full_refresh_s": 600,
+    "png_path": "preview.png",
+    "width": 250,
+    "height": 122
+  },
+  "web": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 8080
+  },
+  "units": {
+    "temperature": "C",
+    "speed": "km/h"
+  },
+  "regen": {
+    "pid": "",
+    "temp_pid": "dpf_temp",
+    "temp_c": 500
+  },
+  "screens": [
+    {
+      "type": "focus",
+      "pid": "soot_calc",
+      "sub": [
+        "dpf_temp",
+        "battery"
+      ]
+    },
+    {
+      "type": "tiles",
+      "main": [
+        "soot_calc",
+        "dpf_temp"
+      ],
+      "bottom": [
+        "coolant",
+        "rpm"
+      ],
+      "top_right": "battery"
+    },
+    {
+      "type": "tiles",
+      "main": [
+        "stat_km_since",
+        "stat_h_since"
+      ],
+      "bottom": [
+        "stat_last_min",
+        "stat_avg_min",
+        "stat_count"
+      ],
+      "top_right": "battery"
+    }
+  ],
+  "pids": [
+    {
+      "group": "DPF",
+      "name": "soot_calc",
+      "label": "Soot",
+      "title": "ZAPLNĚNÍ DPF",
+      "icon": "dpf",
+      "cmd": "22114F",
+      "header": "7E0",
+      "length": 2,
+      "scale": 0.01,
+      "unit": "g",
+      "decimals": 2,
+      "interval_s": 3,
+      "bar_max": 20,
+      "warn_above": 18,
+      "verify": true,
+      "note": "VAG data ID reported for EA288/EDC17 'soot mass calculated'. Unverified for CUSB: compare with VCDS/OBDeleven in the Car tab. Set 'Bar full at' to the soot load where your ECU starts a regen."
+    },
+    {
+      "group": "DPF",
+      "name": "dpf_temp",
+      "label": "DPF",
+      "title": "TEPLOTA DPF",
+      "icon": "temp",
+      "cmd": "017C",
+      "start": 1,
+      "length": 2,
+      "scale": 0.1,
+      "offset": -40,
+      "unit": "°C",
+      "interval_s": 3,
+      "note": "SAE PID 7C, bank 1 DPF inlet. If unsupported, add 'Exhaust temp' (0178) from the library."
+    },
+    {
+      "group": "Engine",
+      "name": "coolant",
+      "label": "Cool",
+      "title": "TEPLOTA CHLADIVA",
+      "icon": "temp",
+      "cmd": "0105",
+      "offset": -40,
+      "unit": "°C",
+      "interval_s": 5,
+      "warn_above": 110
+    },
+    {
+      "group": "Engine",
+      "name": "rpm",
+      "label": "RPM",
+      "title": "OTÁČKY",
+      "icon": "gauge",
+      "cmd": "010C",
+      "length": 2,
+      "scale": 0.25,
+      "unit": "",
+      "interval_s": 2
+    },
+    {
+      "group": "Engine",
+      "name": "speed",
+      "label": "Speed",
+      "title": "RYCHLOST",
+      "icon": "road",
+      "cmd": "010D",
+      "unit": "km/h",
+      "interval_s": 2,
+      "note": "Not on any screen by default, but the regen statistics integrate it into distance."
+    },
+    {
+      "group": "Electrical",
+      "name": "battery",
+      "label": "Batt",
+      "title": "NAPĚTÍ BATERIE",
+      "icon": "battery",
+      "cmd": "ATRV",
+      "unit": "V",
+      "decimals": 1,
+      "interval_s": 5,
+      "warn_below": 12.0
+    },
+    {
+      "group": "Stats",
+      "name": "stat_km_since",
+      "label": "KM OD REG",
+      "title": "KM OD REGENERACE",
+      "icon": "road",
+      "cmd": "",
+      "unit": "km",
+      "decimals": 0,
+      "stale_s": 60,
+      "note": "Computed on the Pi: speed integrated into distance since the last finished regeneration. Resets when a regen completes."
+    },
+    {
+      "group": "Stats",
+      "name": "stat_h_since",
+      "label": "H OD REG",
+      "title": "HODIN OD REGENERACE",
+      "icon": "gauge",
+      "cmd": "",
+      "unit": "h",
+      "decimals": 1,
+      "stale_s": 60,
+      "note": "Computed on the Pi: hours since the last finished regeneration."
+    },
+    {
+      "group": "Stats",
+      "name": "stat_last_min",
+      "label": "DÉLKA",
+      "title": "DÉLKA REGENERACE",
+      "icon": "flame",
+      "cmd": "",
+      "unit": "min",
+      "decimals": 1,
+      "stale_s": 60,
+      "note": "Computed on the Pi: how long the last regeneration ran."
+    },
+    {
+      "group": "Stats",
+      "name": "stat_avg_min",
+      "label": "PRŮMĚR",
+      "title": "PRŮMĚRNÁ DÉLKA",
+      "icon": "gauge",
+      "cmd": "",
+      "unit": "min",
+      "decimals": 1,
+      "stale_s": 60,
+      "note": "Computed on the Pi: average regeneration length."
+    },
+    {
+      "group": "Stats",
+      "name": "stat_count",
+      "label": "POČET",
+      "title": "POČET REGENERACÍ",
+      "icon": "dpf",
+      "cmd": "",
+      "stale_s": 60,
+      "note": "Computed on the Pi: finished regenerations counted since the stats file was created."
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+[Unit]
+Description=dashpi OBD2 e-paper DPF display
+After=bluetooth.target
+Wants=bluetooth.target
+
+[Service]
+# Change User and paths to your account (Bookworm and later have no default pi user).
+User=pi
+SupplementaryGroups=bluetooth
+WorkingDirectory=/home/pi/dashpi
+ExecStart=/home/pi/dashpi/.venv/bin/python -m dashpi run --config /boot/firmware/dashpi.json
+# The app reports READY and pings the watchdog every 10 s; a hang longer than 60 s gets it restarted.
+Type=notify
+NotifyAccess=main
+WatchdogSec=60
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+# Logs go to journald; with Storage=volatile they never touch the SD card.
+
+[Install]
+WantedBy=multi-user.target
