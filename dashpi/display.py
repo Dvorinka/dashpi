@@ -37,8 +37,8 @@ class EpdDisplay:
     updates, every `full_s` seconds, and whenever the caller asks (screen change)."""
 
     def __init__(self, module: str, full_every: int = 60, full_s: float = 600, rotate: int = 0):
-        if rotate not in (0, 180):
-            raise ValueError("display.rotate must be 0 or 180 (90/270 would change the layout size)")
+        if rotate not in (0, 90, 180, 270):
+            raise ValueError("display.rotate must be 0, 90, 180 or 270")
         try:
             mod = importlib.import_module(f"waveshare_epd.{module}")
         except ImportError as e:
@@ -51,9 +51,10 @@ class EpdDisplay:
         self.count, self.last_full = 0, 0.0
         self._init()
         self.epd.Clear(0xFF)
-        # Drivers describe the panel in portrait; the layout is landscape. getbuffer() rotates it back.
+        # Drivers describe the panel in portrait; the layout is landscape by default.
+        # 90/270 swap the canvas into portrait, so the layout reflows before the image is rotated.
         w, h = self.epd.width, self.epd.height
-        self.size = (max(w, h), min(w, h))
+        self.size = (min(w, h), max(w, h)) if rotate in (90, 270) else (max(w, h), min(w, h))
         self.base = getattr(self.epd, "displayPartBaseImage", None) or getattr(self.epd, "display_Base", None)
         self.partial = self.base is not None and hasattr(self.epd, "displayPartial")
         if not self.partial:
@@ -67,7 +68,7 @@ class EpdDisplay:
 
     def show(self, img: Image.Image, full: bool = False) -> None:
         if self.rotate:
-            img = img.rotate(self.rotate)
+            img = img.rotate(self.rotate, expand=True)
         buf = self.epd.getbuffer(img)
         now = time.monotonic()
         if not self.partial:

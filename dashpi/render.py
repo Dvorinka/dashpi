@@ -113,11 +113,17 @@ def _value(d, area, text, unit, fg, start, mono=False, unit_ratio=0.3):
     uf = font(max(8, round((y1 - y0) * unit_ratio)), mono)
     uw = d.textlength(unit, font=uf) + 2 if unit else 0
     vf = fit(d, text, x1 - x0 - uw, y1 - y0, start, mono)
+    if unit:  # never let the unit dwarf the number in tall narrow areas; refit with the smaller unit
+        uf = font(min(uf.size, max(8, round(vf.size * 0.45))), mono)
+        uw = d.textlength(unit, font=uf) + 2
+        vf = fit(d, text, x1 - x0 - uw, y1 - y0, start, mono)
     vw = d.textlength(text, font=vf)
     x = x0 + (x1 - x0 - vw - uw) / 2
-    d.text((x, y1), text, font=vf, fill=fg, anchor="ls")
+    ascent, descent = vf.getmetrics()
+    base = (y0 + y1) / 2 + (ascent - descent) / 2  # vertically centred, not just bottom-aligned
+    d.text((x, base), text, font=vf, fill=fg, anchor="ls")
     if unit:
-        d.text((x + vw + 2, y1), unit, font=uf, fill=fg, anchor="ls")
+        d.text((x + vw + 2, base), unit, font=uf, fill=fg, anchor="ls")
 
 
 def _bar(d, box, frac, fg):
@@ -161,8 +167,12 @@ def _focus(d, W, H, snap, cfg, screen, regen, text):
         d.text((W - pad, th / 2), tag, font=font(round(th * 0.45)), fill=fg, anchor="rm")
 
     # Bottom strip: regen notice, or the secondary values
+    portrait = H > W
     sub = [pids[n] for n in screen.get("sub", [])]
-    sh = round(H * 0.2) if (regen or sub) else 0
+    if portrait and sub and not regen:
+        sh = round(H * 0.11) * len(sub)  # one row per value in portrait
+    else:
+        sh = round(H * 0.2) if (regen or sub) else 0
     if regen:
         d.rectangle((0, H - sh, W - 1, H - 1), fill=BLACK)
         s = sh - 8
@@ -172,6 +182,23 @@ def _focus(d, W, H, snap, cfg, screen, regen, text):
         x = (W - total) / 2
         draw_icon(d, "flame", x, H - sh + 4, s, WHITE)
         d.text((x + s + pad, H - sh / 2), msg, font=mf, fill=WHITE, anchor="lm")
+    elif sub and portrait:
+        rows = len(sub)
+        rh = sh / rows
+        s = round(rh * 0.62)
+        vf, uf = font(s + 2, True), font(round(s * 0.66), True)
+        for i, sp in enumerate(sub):  # one row per value: icon left, value+unit centred
+            t, u = fmt(sp, values.get(sp["name"]), units)
+            iw = s + 4 if sp.get("icon") else 0
+            w = iw + d.textlength(t, font=vf) + d.textlength(u, font=uf)
+            x = (W - w) / 2
+            y0 = H - sh + round(i * rh)
+            if iw:
+                draw_icon(d, sp["icon"], x, y0 + (rh - s) / 2, s, BLACK)
+            base = y0 + rh * 0.72
+            d.text((x + iw, base), t, font=vf, fill=BLACK, anchor="ls")
+            d.text((x + iw + d.textlength(t, font=vf), base), u, font=uf, fill=BLACK, anchor="ls")
+        d.line((0, H - sh - 1, W, H - sh - 1), fill=BLACK, width=1)
     elif sub:
         cw = W / len(sub)
         s = sh - 10
@@ -201,8 +228,18 @@ def _focus(d, W, H, snap, cfg, screen, regen, text):
         bottom -= bh + 2 * pad + 3  # room for descenders (the "g") above the bar
 
     t, u = fmt(pid, v, units)
-    area = (pad * 6, th + pad, W - pad * 6, bottom)
-    _value(d, area, t, u, BLACK, round((bottom - th) * 1.1), mono=True, unit_ratio=0.4)
+    if portrait and u:
+        # narrow width is what strangles the digits: unit goes on its own line underneath
+        vh = round((bottom - th - pad) * 0.72)
+        _value(d, (pad * 2, th + pad, W - pad * 2, th + pad + vh), t, "", BLACK,
+               round(vh * 1.2), mono=True)
+        uh = bottom - (th + pad + vh) - pad
+        uf = fit(d, u, W * 0.5, uh, round(uh * 0.9), mono=True)
+        ascent, descent = uf.getmetrics()
+        d.text((W / 2, th + pad + vh + uh / 2 + (ascent - descent) / 2), u, font=uf, fill=BLACK, anchor="ms")
+    else:
+        area = (pad * 6, th + pad, W - pad * 6, bottom)
+        _value(d, area, t, u, BLACK, round((bottom - th) * 1.1), mono=True, unit_ratio=0.4)
 
 
 # ---------------------------------------------------------------- tiles screen
@@ -259,35 +296,57 @@ def _tiles(d, W, H, snap, cfg, screen, regen, text):
     pids = {p["name"]: p for p in cfg["pids"]}
     units, values = cfg.get("units", {}), snap["values"]
     bar = round(H * (0.2 if regen else 0.15))
-    s = bar - 6
+    s = round(bar * 0.66)
     d.rectangle((0, 0, W - 1, bar - 1), fill=BLACK)
     if regen:
         draw_icon(d, "flame", 4, 3, s, WHITE)
         msg = text["regen_bar"]
         d.text((s + 10, bar / 2), msg, font=fit(d, msg, W - s - 16, s, s), fill=WHITE, anchor="lm")
     else:
+        right = screen.get("top_right")
+        rt = ""
+        if right in pids:
+            t, u = fmt(pids[right], values.get(right), units)
+            rt = t + u
+        # narrow panels: shrink until status left + value right + icons all fit without touching
+        while s > 7:
+            need = s + 7 + d.textlength(snap["status"], font=font(s))
+            if rt:
+                need += 10 + s + 4 + d.textlength(rt, font=font(s)) + 4
+            if need <= W - 6:
+                break
+            s -= 1
         draw_icon(d, "link", 3, 3, s, WHITE)
         d.text((s + 7, bar / 2), snap["status"], font=font(s), fill=WHITE, anchor="lm")
-        right = screen.get("top_right")
-        if right in pids:
-            v = values.get(right)
-            t, u = fmt(pids[right], v, units)
-            tw = d.textlength(t + u, font=font(s))
-            d.text((W - 4, bar / 2), t + u, font=font(s), fill=WHITE, anchor="rm")
-            icon = "warn" if is_alert(pids[right], v) else pids[right].get("icon", "")
+        if rt:
+            tw = d.textlength(rt, font=font(s))
+            d.text((W - 4, bar / 2), rt, font=font(s), fill=WHITE, anchor="rm")
+            icon = "warn" if is_alert(pids[right], values.get(right)) else pids[right].get("icon", "")
             draw_icon(d, icon, W - 8 - tw - s, 3, s, WHITE)
 
     bottom_row = screen.get("bottom", [])
-    split = H - round(H * 0.3) if bottom_row else H
-    for row, (top, bot), cell in ((screen["main"], (bar, split), _hero), (bottom_row, (split, H), _compact)):
-        n = len(row)
-        for i, name in enumerate(row):
-            x0, x1 = round(i * W / n), round((i + 1) * W / n)
-            cell(d, (x0, top, x1, bot), pids[name], values.get(name), units)
-            if i:
-                d.line((x0, top, x0, bot), fill=BLACK, width=2)
-    if bottom_row:
-        d.line((0, split, W, split), fill=BLACK, width=2)
+    if H > W:  # portrait: every cell gets a full-width row; columns cannot fit the narrow panel
+        rows = len(screen["main"]) + len(bottom_row)
+        rh = (H - bar) / rows
+        i = 0
+        for names, cell in ((screen["main"], _hero), (bottom_row, _compact)):
+            for name in names:
+                y0, y1 = round(bar + i * rh), round(bar + (i + 1) * rh)
+                cell(d, (0, y0, W, y1), pids[name], values.get(name), units)
+                if i:
+                    d.line((0, y0, W, y0), fill=BLACK, width=2)
+                i += 1
+    else:
+        split = H - round(H * 0.3) if bottom_row else H
+        for row, (top, bot), cell in ((screen["main"], (bar, split), _hero), (bottom_row, (split, H), _compact)):
+            n = len(row)
+            for i, name in enumerate(row):
+                x0, x1 = round(i * W / n), round((i + 1) * W / n)
+                cell(d, (x0, top, x1, bot), pids[name], values.get(name), units)
+                if i:
+                    d.line((x0, top, x0, bot), fill=BLACK, width=2)
+        if bottom_row:
+            d.line((0, split, W, split), fill=BLACK, width=2)
 
 
 # ---------------------------------------------------------------- offline card

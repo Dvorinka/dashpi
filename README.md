@@ -159,7 +159,7 @@ Entries marked **Unverified** are community reports for EA288/EDC17. Check them 
 pip install Pillow
 python -m dashpi run --sim --display png            # phone app on http://localhost:8080, frame in preview.png
 python -m dashpi run --sim --sim-at 250 --display png --once   # one frame mid-regen
-python -m unittest                                 # 37 tests, includes the HTTP API, SSE and the scanner
+python -m unittest                                 # 47 tests, includes the HTTP API, SSE, the scanner and the LED
 ```
 
 The simulator runs a 300 s loop: soot climbs from 6 to 18 g, then a 60 s regen burns it off.
@@ -178,6 +178,7 @@ dashpi/library.py        built-in sensor library
 dashpi/render.py         snapshot -> 1-bit image (pure function), Czech/English texts
 dashpi/icons.py          vector icons drawn with Pillow, also served to the phone
 dashpi/display.py        e-paper (partial + periodic full refresh) or PNG output
+dashpi/led.py            onboard LED control through sysfs, in-process blink patterns
 dashpi/config.py         validation (the trust boundary) and atomic save
 dashpi/web.py            stdlib HTTP server thread, JSON API, Server-Sent Events
 dashpi/sim.py            offline stand-in for the car and the adapter
@@ -252,10 +253,36 @@ I can't find a 2.5" Waveshare e-paper HAT. The nearest are the 2.13" (250x122: `
 current boards, `V3`/`V2` on older ones) and the 2.66" (296x152, `epd2in66`). Check the label on
 yours and set `display.epd_module`. The layout scales to whatever size the driver reports.
 
+- **Orientation:** 0°/90°/180°/270°, settable from the phone. 90° and 270° are for a vertically
+  mounted panel: the layout reflows into portrait (stacked rows, the unit drops under the big
+  number) instead of just turning sideways.
 - **Partial refresh:** the panel redraws in place every `refresh_s` (2 s by default).
 - **Full refresh:** every 60 updates, every 10 min and on screen change, to clear ghosting.
 - **Drivers without partial refresh:** these flash on every change. Set the refresh to 10 s or
   more.
+
+## Onboard LED
+
+The Pi's green LED is configurable from the phone (**Screens > Display**):
+
+- **SD activity** - the kernel default, flashes with card access. We never touch it in this mode.
+- **Off** - dark, for a clean dashboard at night.
+- **On** - solid.
+- **Status** (the default) - solid when connected and polling, **fast blink during a
+  regeneration**, slow blink while searching or connecting, dark when the ignition is off or no
+  adapter is in range. A glance at the Pi tells you what the display would.
+
+The LED is driven through sysfs (`/sys/class/leds/ACT`), which is root-only by default. The
+pre-built image ships a udev rule opening it to the service; on a **manual install** do:
+
+```sh
+echo 'ACTION=="add", SUBSYSTEM=="leds", RUN+="/bin/chmod 666 /sys/class/leds/%k/brightness /sys/class/leds/%k/trigger"' | sudo tee /etc/udev/rules.d/90-dashpi-led.rules
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=leds
+```
+
+Without the rule everything works except the LED stays in SD-activity mode. Blinking is done by
+the dashpi process itself rather than the kernel timer trigger, so no further permissions are
+needed.
 
 ## Raspberry Pi OS setup (Bookworm or later, Lite)
 

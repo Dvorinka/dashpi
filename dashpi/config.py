@@ -171,8 +171,8 @@ def validate(cfg: dict) -> dict:
         raise ValueError("units: temperature C|F, speed km/h|mph")
 
     disp = cfg.setdefault("display", {})
-    if disp.get("rotate", 0) not in (0, 180):
-        raise ValueError("display.rotate must be 0 or 180")
+    if disp.get("rotate", 0) not in (0, 90, 180, 270):
+        raise ValueError("display.rotate must be 0, 90, 180 or 270")
     if disp.setdefault("language", "cs") not in LANGUAGES:
         raise ValueError("display.language must be cs or en")
     _num(disp, "refresh_s", 3, 1, 60, "display")
@@ -181,6 +181,10 @@ def validate(cfg: dict) -> dict:
     _num(disp, "cycle_s", 0, 0, 3600, "display")
     _num(disp, "screen", 0, 0, len(screens) - 1, "display")
     _num(disp, "regen_screen", None, 0, len(screens) - 1, "display")
+
+    led = cfg.setdefault("led", {})
+    if led.setdefault("mode", "status") not in ("sd", "off", "on", "status"):
+        raise ValueError("led.mode must be sd, off, on or status")
 
     bt = cfg.setdefault("bluetooth", {})
     bt["mac"] = str(bt.get("mac", "")).upper()

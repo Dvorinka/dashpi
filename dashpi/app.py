@@ -10,6 +10,7 @@ import time
 from . import bt
 from .config import save_config
 from .elm327 import EcuOffline, Elm327, LinkError
+from .led import Led, state_for
 from .poller import Poller
 from .regenstats import RegenStats
 from .render import regen_active, render
@@ -52,6 +53,8 @@ class App:
         else:
             self.source = Elm327(self._open_link, cfg["bluetooth"].get("timeout_s", 3.0), cfg["elm"].get("protocol", "6"))
         self.poller = Poller(self.source, cfg["pids"], cfg["elm"].get("default_header", "7E0"))
+        self.led = Led()
+        self.led.set_mode(cfg.get("led", {}).get("mode", "status"))
         stats_path = os.path.join(os.path.dirname(os.path.abspath(config_path)), "dashpi-stats.json")
         self.stats = RegenStats(stats_path)
         self.link_up = self.searching = False
@@ -137,6 +140,7 @@ class App:
         if self.sim:
             self.source.configure(new["pids"])
         self.display.rotate = new["display"].get("rotate", 0)
+        self.led.set_mode(new.get("led", {}).get("mode", "status"))
         self.next_render = 0.0
         if bt_changed and not self.sim:
             self._drop("adapter changed from the phone", time.monotonic())
@@ -251,6 +255,7 @@ class App:
                     self.poller.values[n] = (v, now)
             snap = self.poller.snapshot(now, self.link_up, self.sim, self.searching)
         idx = self._screen(now, regen)
+        self.led.state = state_for(snap["status"], regen)
         self.poller.focus = screen_names(self.cfg["screens"][idx]) | {
             n for n in (self.cfg["regen"].get("pid"), self.cfg["regen"].get("temp_pid")) if n}
         frame = render(snap, self.cfg, self.display.size, idx, regen)
@@ -295,6 +300,7 @@ class App:
             self.next_render = now + self.cfg["display"].get("refresh_s", 2.0)
             if self.scan and not self.scan.get("finished"):
                 self.next_render = min(self.next_render, now + 1.0)
+        self.led.tick(now)
         if now - self.last_beat > 10:
             sd_notify("WATCHDOG=1")
             self.last_beat = now
@@ -317,6 +323,7 @@ class App:
                 time.sleep(0.1)
         finally:
             sd_notify("STOPPING=1")
+            self.led.close()
             self.display.close()
             self.source.close()
         return 0

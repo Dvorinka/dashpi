@@ -17,6 +17,7 @@ from dashpi.bt import Candidate, LinkError, pick_chars, rank
 from dashpi.config import load_config, scan_cmds, validate
 from dashpi.elm327 import EcuOffline, Elm327, parse_response, parse_supported, parse_volts
 from dashpi.icons import ICONS, draw_icon, icon_png
+from dashpi.led import Led, state_for
 from dashpi.library import LIBRARY
 from dashpi.poller import BACKGROUND_MIN_S, Poller, decode
 from dashpi.render import is_alert, regen_active, render
@@ -257,6 +258,100 @@ class SimDuplicateCmd(unittest.TestCase):
             sim.close()
 
 
+class OnboardLed(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        d = Path(self.root) / "ACT"
+        d.mkdir()
+        (d / "brightness").write_text("0")
+        (d / "trigger").write_text("mmc0")
+        self.d = d
+
+    def test_modes_and_trigger_release(self):
+        led = Led(root=self.root)
+        led.set_mode("off")
+        led.tick(1.0)
+        self.assertEqual(self.d.joinpath("trigger").read_text(), "none")  # released from mmc0
+        self.assertEqual(self.d.joinpath("brightness").read_text(), "0")
+        led.set_mode("on")
+        led.tick(1.1)
+        self.assertEqual(self.d.joinpath("brightness").read_text(), "1")
+
+    def test_status_states_and_blink(self):
+        led = Led(root=self.root)
+        led.set_mode("status")
+        led.state = "solid"
+        led.tick(1.0)
+        self.assertEqual(self.d.joinpath("brightness").read_text(), "1")
+        led.state = "off"
+        led.tick(1.1)
+        self.assertEqual(self.d.joinpath("brightness").read_text(), "0")
+        led.state = "fast"
+        seen = set()
+        for i in range(10):  # 0.15 s half-phase: over 1.5 s both phases must appear
+            led.tick(1.2 + i * 0.15)
+            seen.add(self.d.joinpath("brightness").read_text())
+        self.assertEqual(seen, {"0", "1"})
+
+    def test_sd_mode_never_touches_files(self):
+        led = Led(root=self.root)
+        led.set_mode("sd")
+        led.tick(1.0)
+        self.assertEqual(self.d.joinpath("trigger").read_text(), "mmc0")
+
+    def test_close_restores_kernel_trigger(self):
+        led = Led(root=self.root)
+        led.set_mode("status")
+        led.tick(1.0)
+        led.close()
+        self.assertEqual(self.d.joinpath("trigger").read_text(), "mmc0")
+
+    def test_missing_led_is_noop(self):
+        led = Led(root=tempfile.mkdtemp())
+        led.set_mode("status")
+        led.tick(1.0)  # must not raise
+        led.close()
+
+    def test_state_for(self):
+        self.assertEqual(state_for("LIVE", True), "fast")
+        self.assertEqual(state_for("SIM", False), "solid")
+        self.assertEqual(state_for("SEARCHING", False), "slow")
+        self.assertEqual(state_for("NO LINK", False), "off")
+        self.assertEqual(state_for("ECU OFF", False), "off")
+
+
+class Rotation(unittest.TestCase):
+    def test_all_rotations_validate(self):
+        for deg in (0, 90, 180, 270):
+            c = cfg()
+            c["display"]["rotate"] = deg
+            validate(c)
+        c = cfg()
+        c["display"]["rotate"] = 45
+        with self.assertRaises(ValueError):
+            validate(c)
+
+    def test_portrait_renders_all_screens_states(self):
+        c = cfg()
+        values = {"soot_calc": 14.2, "dpf_temp": 410, "battery": 13.9, "coolant": 88, "rpm": 1900,
+                  "stat_km_since": 120, "stat_h_since": 2.1, "stat_last_min": 11.0,
+                  "stat_avg_min": 12.0, "stat_count": 4, "stat_start_g": 17.0}
+        for status in ("LIVE", "SIM", "NO LINK", "ECU OFF", "WAIT", "SEARCHING"):
+            for screen in range(len(c["screens"])):
+                snap = {"status": status, "values": values, "last": values}
+                img = render(snap, c, (122, 250), screen)
+                self.assertEqual((img.size, img.mode), ((122, 250), "1"))
+
+    def test_led_config_validation(self):
+        c = cfg()
+        c["led"] = {"mode": "blinkenlights"}
+        with self.assertRaises(ValueError):
+            validate(c)
+        c["led"] = {"mode": "status"}
+        validate(c)
+
+
 class AppWithWeb(unittest.TestCase):
     """The real main loop in sim mode, its web server on an ephemeral port."""
 
@@ -310,6 +405,12 @@ class AppWithWeb(unittest.TestCase):
         self.assertTrue(s["regen"])
         self.assertEqual(s["screen"], 0)  # regen_screen wins over the selected screen
         self.assertTrue(s["supported"])
+
+    def test_led_edit_roundtrip(self):
+        status, body = self.call("PUT", "/api/config", {"led": {"mode": "off"}})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(self.path.read_text())["led"]["mode"], "off")
+        self.assertEqual(self.call("PUT", "/api/config", {"led": {"mode": "bogus"}})[0], 400)
 
     def test_config_edit_applies_and_persists(self):
         _, body = self.call("GET", "/api/config")

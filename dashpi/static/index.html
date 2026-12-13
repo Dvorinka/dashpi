@@ -326,7 +326,7 @@ async function save() {
   const d = draft.display;
   try {
     await api("/api/config", { method: "PUT", body: JSON.stringify({
-      units: draft.units, regen: draft.regen, screens: draft.screens, pids: draft.pids,
+      units: draft.units, regen: draft.regen, screens: draft.screens, pids: draft.pids, led: draft.led,
       display: { rotate: d.rotate, refresh_s: d.refresh_s, language: d.language, screen: d.screen, cycle_s: d.cycle_s, regen_screen: d.regen_screen } }) });
     savedJson = JSON.stringify(draft);
     toast("Saved");
@@ -454,8 +454,12 @@ function renderScreens() {
     h("label", { class: "f" }, "Units"),
     seg([["C", "°C"], ["F", "°F"]], draft.units.temperature || "C", (v) => { draft.units.temperature = v; changed(renderAll); }),
     seg([["km/h", "km/h"], ["mph", "mph"]], draft.units.speed || "km/h", (v) => { draft.units.speed = v; changed(renderAll); }),
-    h("label", { class: "f" }, "Mounting"),
-    seg([[0, "Normal"], [180, "Upside down"]], d.rotate || 0, (v) => { d.rotate = v; changed(renderAll); }),
+    h("label", { class: "f" }, "Orientation (how the panel is mounted)"),
+    seg([[0, "0°"], [90, "90°"], [180, "180°"], [270, "270°"]], d.rotate || 0, (v) => { d.rotate = v; changed(renderAll); }),
+    h("p", { class: "note" }, "90° and 270° are for a vertically mounted panel: the layout reflows into portrait."),
+    h("label", { class: "f" }, "Onboard LED"),
+    seg([["sd", "SD activity"], ["off", "Off"], ["on", "On"], ["status", "Status"]], (draft.led || {}).mode || "status", (v) => { draft.led = draft.led || {}; draft.led.mode = v; changed(); }),
+    h("p", { class: "note" }, "Status: solid when connected, fast blink during a regeneration, slow blink while connecting, dark otherwise."),
     numField("Redraw at most every (seconds)", d, "refresh_s", { min: 1, max: 60 }));
 }
 

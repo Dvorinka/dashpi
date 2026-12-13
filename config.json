@@ -226,5 +226,8 @@
       "stale_s": 60,
       "note": "Computed on the Pi: average soot load at the moment regenerations start. After a few regens, set the soot sensor's 'Bar full at' to this value - it is your car's real regen trigger, not the shipped guess. Soot is sampled when the temperature crosses the threshold, so it reads slightly low."
     }
-  ]
+  ],
+  "led": {
+    "mode": "status"
+  }
 }
