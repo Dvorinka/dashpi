@@ -172,7 +172,7 @@ def _focus(d, W, H, snap, cfg, screen, regen, text):
     if portrait and sub and not regen:
         sh = round(H * 0.11) * len(sub)  # one row per value in portrait
     else:
-        sh = round(H * 0.2) if (regen or sub) else 0
+        sh = round(H * 0.25) if (regen or sub) else 0
     if regen:
         d.rectangle((0, H - sh, W - 1, H - 1), fill=BLACK)
         s = sh - 8
@@ -201,8 +201,8 @@ def _focus(d, W, H, snap, cfg, screen, regen, text):
         d.line((0, H - sh - 1, W, H - sh - 1), fill=BLACK, width=1)
     elif sub:
         cw = W / len(sub)
-        s = sh - 10
-        vf, uf = font(s + 2, True), font(round(s * 0.7), True)
+        s = sh - 8
+        vf, uf = font(s + 2, True), font(round(s * 0.66), True)
         for i, sp in enumerate(sub):  # icon + value as one group, centred in its cell
             t, u = fmt(sp, values.get(sp["name"]), units)
             iw = s + 4 if sp.get("icon") else 0
@@ -218,7 +218,7 @@ def _focus(d, W, H, snap, cfg, screen, regen, text):
     # Fill bar toward the regen point
     bottom = H - sh - pad - (2 if sh else 0)
     if pid.get("bar_max"):
-        bh = max(7, round(H * 0.085))
+        bh = max(7, round(min(W, H) * 0.085))  # smaller dimension: same thickness in any orientation
         frac = _frac(pid, v)
         pct = "--" if v is None else f"{frac * 100:.0f}%"
         pf = font(bh + 3, True)
@@ -273,23 +273,35 @@ def _hero(d, box, pid, value, units):
 
 
 def _compact(d, box, pid, value, units):
-    """Bottom-row cell: icon instead of a text label, so the number gets the room."""
+    """Bottom-row cell: a tiny icon+unit annotation on top, the number alone below.
+
+    Horizontal icon+number+unit layouts strangle the digits in narrow cells ("11.0 min"
+    ended up at 9px). Stacking them means the number is fitted against the full cell
+    width, which roughly doubles its size in crowded rows.
+    """
     x0, y0, x1, y1 = box
     h = y1 - y0
+    w = x1 - x0
     alert = is_alert(pid, value)
     fg = WHITE if alert else BLACK
     if alert:
         d.rectangle(box, fill=BLACK)
-    pad = max(3, round(h * 0.12))
-    s = round(h * 0.5)
-    if pid.get("icon"):
-        draw_icon(d, pid["icon"], x0 + pad + 1, y0 + (h - s) / 2, s, fg)
-    else:
-        lab = pid.get("label", pid["name"])[:4].upper()
-        d.text((x0 + pad + 1, y0 + h / 2), lab, font=font(round(h * 0.26)), fill=fg, anchor="lm")
-        s = d.textlength(lab, font=font(round(h * 0.26)))
+    pad = max(2, round(h * 0.08))
+    ah = round(h * 0.3)  # annotation row height
     t, u = fmt(pid, value, units)
-    _value(d, (x0 + pad + s + 4, y0 + pad, x1 - pad, y1 - pad - 1), t, u, fg, start=h)
+    note = u or pid.get("label", pid["name"]).upper()
+    s = ah - 2
+    iw = s + 2 if pid.get("icon") else 0
+    nf = fit(d, note, w - iw - 2 * pad, ah, round(ah * 0.9)) if note else font(7)
+    nw = d.textlength(note, font=nf) if note else 0
+    total = iw + nw
+    ax = x0 + (w - total) / 2  # centred annotation: icon then unit/label, one row
+    if pid.get("icon"):
+        draw_icon(d, pid["icon"], ax, y0 + pad + 1, s, fg)
+        ax += s + 2
+    if note:
+        d.text((ax, y0 + pad + ah / 2), note, font=nf, fill=fg, anchor="lm")
+    _value(d, (x0 + pad + 1, y0 + pad + ah, x1 - pad - 1, y1 - 2), t, "", fg, start=h, mono=True)
 
 
 def _tiles(d, W, H, snap, cfg, screen, regen, text):
