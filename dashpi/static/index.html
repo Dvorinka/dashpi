@@ -73,7 +73,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .seg { display: flex; background: var(--field); border-radius: 10px; padding: 3px; }
 .seg button { flex: 1; border: 0; background: none; color: var(--muted); font: inherit; font-weight: 600; padding: 9px 6px; border-radius: 8px; min-height: 40px; }
 .seg button.on { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
-.btn { font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 10px; padding: 10px 16px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.btn { font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 10px; padding: 10px 16px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; cursor: pointer; }
 .btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .btn.danger { color: var(--bad); } .btn.sm { min-height: 36px; padding: 6px 12px; font-size: 14px; }
 .btn:disabled { opacity: .5; }
@@ -110,6 +110,7 @@ details.item .body { padding: 14px; display: grid; gap: 10px; border-top: 1px so
 .list > div .meta b { display: block; }
 .sig { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; }
 .sig i { width: 4px; background: var(--line); border-radius: 1px; } .sig i.on { background: var(--text); }
+.logbox { margin: 0; padding: 10px; border-radius: 10px; background: var(--field); font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: var(--text); }
 nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
 nav button { flex: 1; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 0 10px; display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 56px; }
 nav button.on { color: var(--text); }
@@ -177,13 +178,19 @@ nav button.on { color: var(--text); }
       <div class="meta" style="min-width:0"><b id="ad-name">-</b><div class="mono" id="ad-detail"></div></div>
       <span class="chip" id="ad-state">-</span>
     </div>
+    <p class="note err" id="ad-error" hidden></p>
+    <div class="row">
+      <label class="f"><span data-i18n="ad_mac_label">MAC address</span><input id="ad-mac" data-testid="adapter-mac" placeholder="10:21:3E:4F:F6:07" autocapitalize="characters" spellcheck="false"></label>
+      <label class="f"><span data-i18n="ad_kind_label">Type</span><select id="ad-kind" data-testid="adapter-kind"><option value="" data-i18n="ad_kind_auto">Auto</option><option value="classic" data-i18n="ad_kind_classic">Bluetooth Classic</option><option value="ble" data-i18n="ad_kind_ble">Bluetooth LE</option></select></label>
+    </div>
     <div class="hstack">
-      <button class="btn primary" id="ad-scan" data-testid="adapter-scan" data-i18n="ad_scan">Search for adapters</button>
-      <button class="btn" id="ad-forget" data-i18n="ad_forget">Forget, auto-search</button>
+      <button type="button" class="btn primary" id="ad-connect" data-testid="adapter-connect" data-i18n="ad_connect">Connect</button>
+      <button type="button" class="btn" id="ad-scan" data-testid="adapter-scan" data-i18n="ad_scan">Search for adapters</button>
+      <button type="button" class="btn" id="ad-forget" data-i18n="ad_forget">Forget, auto-search</button>
     </div>
     <p class="note" data-i18n="ad_pairing_note">Classic Bluetooth adapters are paired automatically (PIN 1234 / 0000). BLE adapters such as the Vgate iCar Pro 4.0 need no pairing.</p>
   </div>
-  <div class="list" id="ad-results" hidden style="margin-top:10px"></div>
+  <div class="list" id="ad-results" data-testid="adapter-results" hidden style="margin-top:10px"></div>
 
   <h2 data-i18n="car_h">Car</h2>
   <div class="card stack"><p id="ecu-info" class="note" data-i18n="ecu_waiting">Waiting for the engine ECU.</p></div>
@@ -239,6 +246,16 @@ nav button.on { color: var(--text); }
       <button class="btn" id="p-save" data-testid="probe-save" data-i18n="save_as_sensor">Save as sensor</button>
     </div>
   </div>
+
+  <h2 data-i18n="logs_h">Diagnostics log</h2>
+  <div class="card stack">
+    <div class="hstack">
+      <button type="button" class="btn sm" id="logs-refresh" data-testid="logs-refresh" data-i18n="logs_refresh">Refresh</button>
+      <button type="button" class="btn sm" id="logs-copy" data-testid="logs-copy" data-i18n="logs_copy">Copy</button>
+      <a class="btn sm" id="logs-download" data-testid="logs-download" href="/api/logs?download=1" data-i18n="logs_download">Download</a>
+    </div>
+    <pre class="logbox" id="log-box" data-testid="log-box"></pre>
+  </div>
 </section>
 
 <div class="toast" id="toast" data-testid="toast"></div>
@@ -273,10 +290,26 @@ const I18N = {
     "custom_sensor": "Custom sensor",
     "obd_adapter": "OBD adapter",
     "ad_scan": "Search for adapters",
-    "ad_scanning": "Searching, about 15 s...",
+    "ad_scanning": "Searching, about 10 s...",
+    "ad_scan_wait": "Searching... if Wi-Fi drops briefly, results appear once reconnected.",
     "ad_forget": "Forget, auto-search",
     "ad_forget_confirm": "Forget this adapter and search automatically?",
+    "ad_mac_label": "MAC address",
+    "ad_kind_label": "Type",
+    "ad_kind_auto": "Auto",
+    "ad_kind_classic": "Bluetooth Classic",
+    "ad_kind_ble": "Bluetooth LE",
+    "ad_connect": "Connect",
+    "ad_other_bt": "other BT",
     "ad_pairing_note": "Classic Bluetooth adapters are paired automatically (PIN 1234 / 0000). BLE adapters such as the Vgate iCar Pro 4.0 need no pairing.",
+    "logs_h": "Diagnostics log",
+    "logs_refresh": "Refresh",
+    "logs_copy": "Copy",
+    "logs_copied": "Log copied",
+    "logs_download": "Download",
+    "logs_empty": "No log entries yet.",
+    "logs_loading": "Loading logs...",
+    "logs_err": "Could not load logs: {err}",
     "car_h": "Car",
     "ecu_waiting": "Waiting for the engine ECU.",
     "ecu_waiting_ign": "Waiting for the engine ECU (ignition on).",
@@ -436,10 +469,26 @@ const I18N = {
     "custom_sensor": "Vlastní senzor",
     "obd_adapter": "OBD adaptér",
     "ad_scan": "Hledat adaptéry",
-    "ad_scanning": "Hledám, cca 15 s...",
+    "ad_scanning": "Hledám, cca 10 s...",
+    "ad_scan_wait": "Hledám... pokud Wi-Fi krátce vypadne, výsledky se zobrazí po znovupřipojení.",
     "ad_forget": "Zapomenout, hledat automaticky",
     "ad_forget_confirm": "Zapomenout tento adaptér a hledat automaticky?",
+    "ad_mac_label": "MAC adresa",
+    "ad_kind_label": "Typ",
+    "ad_kind_auto": "Automaticky",
+    "ad_kind_classic": "Bluetooth Classic",
+    "ad_kind_ble": "Bluetooth LE",
+    "ad_connect": "Připojit",
+    "ad_other_bt": "jiné BT",
     "ad_pairing_note": "Klasické Bluetooth adaptéry se párují automaticky (PIN 1234 / 0000). BLE adaptéry jako Vgate iCar Pro 4.0 párování nevyžadují.",
+    "logs_h": "Diagnostický log",
+    "logs_refresh": "Obnovit",
+    "logs_copy": "Kopírovat",
+    "logs_copied": "Log zkopírován",
+    "logs_download": "Stáhnout",
+    "logs_empty": "Zatím žádné záznamy.",
+    "logs_loading": "Načítám logy...",
+    "logs_err": "Nepodařilo se načíst logy: {err}",
     "car_h": "Auto",
     "ecu_waiting": "Čekám na řídicí jednotku motoru.",
     "ecu_waiting_ign": "Čekám na řídicí jednotku motoru (zapnuté zapalování?).",
@@ -655,6 +704,7 @@ function setLanguage(next) {
     if (isKnown(p.title, Object.values(e.titles))) p.title = e.titles[next] || p.title;
   }
   scanJson = "";
+  adapterScanJson = "";
   applyStaticI18n();
   renderAll();
   renderProbeChips();
@@ -697,6 +747,7 @@ document.querySelectorAll('[data-testid="lang-toggle"] button').forEach((b) =>
 function showTab(name) {
   document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x.dataset.tab === name));
   for (const tab of TABS) $(`tab-${tab}`).hidden = tab !== name;
+  if (name === "car") refreshLogs();
 }
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
   showTab(b.dataset.tab);
@@ -727,6 +778,7 @@ function onState(s) {
   }));
   renderScreenChips();
   renderAdapter();
+  renderAdapterScan(s.adapter_scan);
   updateSensorLive();
   renderScan(s.scan);
 }
@@ -1030,11 +1082,21 @@ async function loadConfig() {
   applyStaticI18n();
   renderProbeChips();
   renderScanPresets();
+  syncAdapterForm();
   renderAll();
   if (state) onState(state);
 }
 
 // ---------- car: adapter ----------
+let adapterScanJson = "";
+
+function syncAdapterForm() {
+  const b = draft?.bluetooth || {};
+  const macEl = $("ad-mac"), kindEl = $("ad-kind");
+  if (macEl && document.activeElement !== macEl) macEl.value = b.mac || "";
+  if (kindEl && document.activeElement !== kindEl) kindEl.value = b.kind || "";
+}
+
 function renderAdapter() {
   const a = state && state.adapter;
   if (!a) return;
@@ -1042,6 +1104,10 @@ function renderAdapter() {
   $("ad-detail").textContent = [a.address, a.kind === "ble" ? "Bluetooth LE" : a.kind === "classic" ? "Bluetooth Classic" : "", a.version].filter(Boolean).join(" · ");
   $("ad-state").textContent = a.connected ? t("ad_connected") : state.status === "SEARCHING" ? t("ad_searching") : t("ad_disconnected");
   $("ad-state").className = "chip " + (a.connected ? "ok" : state.status === "SEARCHING" ? "busy" : "bad");
+  const errEl = $("ad-error");
+  const err = !a.connected ? (a.last_error || "") : "";
+  errEl.hidden = !err;
+  errEl.textContent = err;
   const sup = state.supported || [];
   $("ecu-info").textContent = sup.length ? t("ecu_supported", { n: sup.length }) : t("ecu_waiting_ign");
 }
@@ -1052,27 +1118,68 @@ function bars(rssi) {
     [6, 9, 12, 14].map((ht, i) => h("i", { class: i < n ? "on" : "", style: `height:${ht}px` })));
 }
 
+function renderAdapterList(adapters) {
+  const out = $("ad-results");
+  out.hidden = false;
+  out.replaceChildren(...(adapters.length ? adapters.map((c) =>
+    h("div", {}, bars(c.rssi),
+      h("span", { class: "meta" }, h("b", {}, c.name || t("ad_unnamed")),
+        h("span", { class: "mono" }, `${c.address} · ${c.kind === "ble" ? "BLE" : "Classic"}${c.paired ? " · " + t("ad_paired") : ""}${c.named_obd ? "" : " · " + t("ad_other_bt")}`)),
+      h("button", { type: "button", class: "btn sm primary", onclick: async () => {
+        try {
+          await api("/api/adapter", { method: "POST", body: JSON.stringify({ address: c.address, kind: c.kind, name: c.name }) });
+          toast(t("ad_connecting", { name: c.name || c.address }));
+          await loadConfig();
+        } catch (e) { toast(e.message, true); }
+      } }, t("ad_use")))) : [h("div", {}, h("span", { class: "meta note" }, t("ad_empty")))]));
+}
+
+function renderAdapterScan(ascan) {
+  if (!ascan) return;
+  const j = JSON.stringify(ascan);
+  if (j === adapterScanJson) return;
+  adapterScanJson = j;
+  const btn = $("ad-scan"), out = $("ad-results");
+  if (ascan.active) {
+    btn.disabled = true; btn.textContent = t("ad_scanning");
+    out.hidden = false;
+    out.replaceChildren(h("div", {}, h("span", { class: "meta note" }, t("ad_scan_wait"))));
+    return;
+  }
+  btn.disabled = false; btn.textContent = t("ad_scan");
+  if (ascan.error) {
+    out.hidden = false;
+    out.replaceChildren(h("div", {}, h("span", { class: "meta note err" }, ascan.error)));
+    return;
+  }
+  renderAdapterList(ascan.adapters || []);
+}
+
+$("ad-connect").addEventListener("click", async () => {
+  const address = $("ad-mac").value.trim().toUpperCase().replaceAll("-", ":");
+  const kind = $("ad-kind").value;
+  $("ad-mac").value = address;
+  const name = address && draft?.bluetooth?.mac === address ? (draft.bluetooth.name || "") : "";
+  try {
+    await api("/api/adapter", { method: "POST", body: JSON.stringify({ address, kind, name }) });
+    toast(address ? t("ad_connecting", { name: address }) : t("ad_auto_toast"));
+    await loadConfig();
+  } catch (e) { toast(e.message, true); }
+});
+
 $("ad-scan").addEventListener("click", async () => {
   const btn = $("ad-scan"), out = $("ad-results");
   btn.disabled = true; btn.textContent = t("ad_scanning");
+  out.hidden = false;
+  out.replaceChildren(h("div", {}, h("span", { class: "meta note" }, t("ad_scan_wait"))));
   try {
     const r = await api("/api/adapter/scan", { method: "POST", body: "{}" });
     if (r.error) throw new Error(r.error);
-    out.hidden = false;
-    out.replaceChildren(...(r.adapters.length ? r.adapters.map((c) =>
-      h("div", {}, bars(c.rssi),
-        h("span", { class: "meta" }, h("b", {}, c.name || t("ad_unnamed")),
-          h("span", { class: "mono" }, `${c.address} · ${c.kind === "ble" ? "BLE" : "Classic"}${c.paired ? " · " + t("ad_paired") : ""}`)),
-        h("button", { type: "button", class: "btn sm primary", onclick: async () => {
-          try {
-            await api("/api/adapter", { method: "POST", body: JSON.stringify({ address: c.address, kind: c.kind, name: c.name }) });
-            toast(t("ad_connecting", { name: c.name || c.address }));
-            out.hidden = true;
-            await loadConfig();
-          } catch (e) { toast(e.message, true); }
-        } }, t("ad_use")))) : [h("div", {}, h("span", { class: "meta note" }, t("ad_empty")))]));
+    adapterScanJson = "";
+    renderAdapterList(r.adapters || []);
   } catch (e) {
-    toast(e.message, true);
+    if (e instanceof TypeError) toast(t("ad_scan_wait"));
+    else toast(e.message, true);
   } finally {
     btn.disabled = false; btn.textContent = t("ad_scan");
   }
@@ -1082,6 +1189,33 @@ $("ad-forget").addEventListener("click", async () => {
   if (!confirm(t("ad_forget_confirm"))) return;
   try { await api("/api/adapter", { method: "POST", body: JSON.stringify({ address: "" }) }); toast(t("ad_auto_toast")); await loadConfig(); }
   catch (e) { toast(e.message, true); }
+});
+
+// ---------- car: diagnostics log ----------
+async function refreshLogs() {
+  const box = $("log-box");
+  if (!box) return;
+  if (!box.textContent) box.textContent = t("logs_loading");
+  try {
+    const r = await api("/api/logs?lines=300");
+    box.textContent = r.lines && r.lines.length ? r.lines.join("\n") : t("logs_empty");
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    box.textContent = t("logs_err", { err: e.message });
+  }
+}
+$("logs-refresh").addEventListener("click", refreshLogs);
+$("logs-copy").addEventListener("click", async () => {
+  const text = $("log-box").textContent || "";
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t("logs_copied"));
+  } catch {
+    const ta = h("textarea", { style: "position:fixed;opacity:0" }, text);
+    document.body.append(ta); ta.select();
+    try { document.execCommand("copy"); toast(t("logs_copied")); } catch {}
+    ta.remove();
+  }
 });
 
 // ---------- car: probe ----------

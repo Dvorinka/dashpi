@@ -34,6 +34,7 @@ def parse_response(cmd: str, text: str) -> bytes | None:
     lines = [ln for ln in lines if ln and ln != ">" and not ln.startswith("SEARCHING")]
     joined = " ".join(lines)
     if any(m in joined for m in OFFLINE_MARKERS):
+        log.warning("ECU offline marker on %s: %s", cmd, joined)
         raise EcuOffline(joined)
 
     hexstr = ""
@@ -81,15 +82,20 @@ class Elm327:
     def connect(self) -> None:
         self.close()
         self.link = self.link_factory()
-        self.link.open()
+        if not getattr(self.link, "is_open", False):
+            self.link.open()
         self._header = None
         banner = self._cmd("ATZ", timeout=5)  # full reset, prints the version banner
-        if "ELM" not in banner.upper() and "ELM" not in self._cmd("ATI").upper():
-            raise LinkError(f"not an ELM327 (answered {banner.strip()!r})")
+        log.info("ELM init ATZ -> %r", banner.strip())
+        if "ELM" not in banner.upper():
+            ati = self._cmd("ATI")
+            log.info("ELM init ATI -> %r", ati.strip())
+            if "ELM" not in ati.upper():
+                raise LinkError(f"not an ELM327 (answered {banner.strip()!r})")
         self.version = next((ln.strip() for ln in banner.replace("\r", "\n").split("\n") if "ELM" in ln.upper()), "ELM327")
         # ATSP6 = ISO 15765-4 CAN 11-bit 500k, what VAG MQB/PQ diesels use. Skips the slow auto-search.
         for c in ("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", f"ATSP{self.protocol}"):
-            self._expect_ok(c)
+            self._expect_ok(c, quiet=False)
         log.info("%s ready over %s", self.version, getattr(self.link, "kind", "link"))
 
     def close(self) -> None:
@@ -113,18 +119,24 @@ class Elm327:
     def _set_header(self, header: str) -> None:
         if header == self._header:
             return
+        rx = "" if header.upper() == "7DF" else f"{int(header, 16) + 8:03X}"
+        log.info("setting CAN header ATSH%s / ATCRA%s", header, rx)
         self._expect_ok(f"ATSH{header}")
         # shortcut: rx = tx + 8 only holds for 11-bit 7E0..7E7 style IDs; add an "rx" field for 29-bit.
-        rx = "" if header.upper() == "7DF" else f"{int(header, 16) + 8:03X}"
         self._expect_ok(f"ATCRA{rx}")  # bare ATCRA resets the filter for broadcast
         self._header = header
 
-    def _expect_ok(self, cmd: str) -> None:
+    def _expect_ok(self, cmd: str, quiet: bool = True) -> None:
         reply = self._cmd(cmd)
+        if not quiet:
+            log.info("ELM init %s -> %r", cmd, reply.strip())
         if "OK" not in reply:
             raise LinkError(f"{cmd} -> {reply.strip()!r}")
 
     def _cmd(self, cmd: str, timeout: float | None = None) -> str:
         if not self.link:
             raise LinkError("not connected")
-        return self.link.transact(cmd, timeout or self.timeout).replace("\x00", "")
+        log.debug("ELM TX: %s", cmd)
+        reply = self.link.transact(cmd, timeout or self.timeout).replace("\x00", "")
+        log.debug("ELM RX (%s): %r", cmd, reply.strip())
+        return reply

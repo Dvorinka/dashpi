@@ -9,10 +9,10 @@ User=pi
 SupplementaryGroups=bluetooth
 WorkingDirectory=/home/pi/dashpi
 ExecStart=/home/pi/dashpi/.venv/bin/python -m dashpi run --config /boot/firmware/dashpi.json
-# The app reports READY and pings the watchdog every 10 s; a hang longer than 60 s gets it restarted.
+# The app reports READY and pings the watchdog every 10 s; a hang longer than 120 s gets it restarted.
 Type=notify
 NotifyAccess=main
-WatchdogSec=60
+WatchdogSec=120
 Restart=always
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1

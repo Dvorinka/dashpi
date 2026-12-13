@@ -17,8 +17,9 @@ import queue
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+from . import logs
 from .config import HEADER, MAC, PROBE_AT, save_config, scan_cmds, valid_cmd, validate
 from .icons import ICONS, icon_png
 from .library import LIBRARY, SENSOR_I18N, sensor_label
@@ -93,7 +94,8 @@ class Shared:
             except queue.Empty:
                 return out
 
-    def publish(self, snap: dict, frame, cfg: dict, screen: int, regen: bool, adapter: dict, scan: dict | None = None) -> None:
+    def publish(self, snap: dict, frame, cfg: dict, screen: int, regen: bool, adapter: dict,
+                scan: dict | None = None, adapter_scan: dict | None = None) -> None:
         units = cfg.get("units", {})
         lang = cfg.get("display", {}).get("language", "en")
         items = []
@@ -111,7 +113,8 @@ class Shared:
         frame.convert("L").resize((frame.width * 2, frame.height * 2)).save(buf, "PNG")
         png = buf.getvalue()
         state = {"status": snap["status"], "regen": regen, "screen": screen, "items": items,
-                 "adapter": adapter, "supported": snap["supported"], "sim": self.sim, "scan": scan}
+                 "adapter": adapter, "supported": snap["supported"], "sim": self.sim, "scan": scan,
+                 "adapter_scan": adapter_scan}
         with self.cond:
             if png != self.frame:
                 self.frame, self.version = png, self.version + 1
@@ -180,6 +183,26 @@ def make_handler(shared: Shared):
                 self._json(200, {"config": shared.config(), "icons": list(ICONS)})
             elif path == "/api/library":
                 self._json(200, {"library": LIBRARY, "sensor_i18n": SENSOR_I18N})
+            elif path == "/api/logs":
+                qs = parse_qs(urlsplit(self.path).query)
+                try:
+                    n = int(qs.get("lines", ["300"])[0])
+                except ValueError:
+                    n = 300
+                n = min(max(n, 1), 1000)
+                if qs.get("download") == ["1"] or qs.get("format") == ["text"]:
+                    lines = logs.get_lines(n)
+                    body = ("\n".join(lines) + "\n").encode("utf-8") if lines else b""
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    if qs.get("download") == ["1"]:
+                        self.send_header("Content-Disposition", 'attachment; filename="dashpi.log"')
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self._json(200, {"lines": logs.get_lines(n), "log_file": logs.get_log_file()})
             elif path == "/frame.png":
                 with shared.cond:
                     frame = shared.frame
@@ -214,8 +237,10 @@ def make_handler(shared: Shared):
             try:
                 cfg = fn()
             except (ValueError, TypeError, KeyError, AttributeError) as e:
+                log.warning("config rejected: %s", e)
                 return self._json(400, {"error": str(e)})
             except OSError as e:
+                log.warning("could not save config: %s", e)
                 return self._json(500, {"error": f"could not save config: {e}"})
             self._json(200, {"config": cfg})
 
@@ -249,6 +274,7 @@ def make_handler(shared: Shared):
                     return self._json(400, {"error": "read-only requests only: 01xx, 09xx, 22xxxx, ATRV, ATI, ATDP"})
                 self._json(200, {"header": header, "cmd": cmd, **shared.submit({"kind": "probe", "header": header, "cmd": cmd}, 15)})
             elif path == "/api/adapter/scan":
+                log.info("web: adapter scan requested")
                 self._json(200, shared.submit({"kind": "scan"}, 60))
             elif path == "/api/adapter":
                 address = str(body.get("address", "")).upper()
@@ -258,6 +284,7 @@ def make_handler(shared: Shared):
                     return self._json(400, {"error": "address must look like AA:BB:CC:DD:EE:FF"})
                 if kind not in ("", "classic", "ble"):
                     return self._json(400, {"error": "kind must be classic or ble"})
+                log.info("web: adapter set address=%r kind=%r name=%r", address, kind, name)
                 self._commit(lambda: shared.set_adapter(address, kind if address else "", name if address else ""))
             else:
                 self._json(404, {"error": "not found"})

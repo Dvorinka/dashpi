@@ -7,7 +7,7 @@ import signal
 import socket
 import time
 
-from . import bt
+from . import bt, logs
 from .config import save_config
 from .elm327 import EcuOffline, Elm327, LinkError
 from .led import Led, state_for
@@ -44,6 +44,7 @@ def screen_names(screen: dict) -> set[str]:
 
 class App:
     def __init__(self, cfg: dict, config_path: str, sim: bool, sim_at: float, display, web: bool):
+        logs.ensure_ring()
         self.cfg, self.config_path, self.sim, self.display = cfg, config_path, sim, display
         self.target: tuple[str, str, str] = ("", "", "")  # address, kind, name of the adapter in use
         if sim:
@@ -58,6 +59,8 @@ class App:
         stats_path = os.path.join(os.path.dirname(os.path.abspath(config_path)), "dashpi-stats.json")
         self.stats = RegenStats(stats_path)
         self.link_up = self.searching = False
+        self.last_error: str = ""
+        self.adapter_scan: dict | None = None
         self.scan: dict | None = None  # active DID scan: header, cmds, idx, hits, error
         self.regen = False  # hysteresis memory for temperature-inferred regen detection
         self.backoff, self.next_connect, self.next_render = 2.0, 0.0, 0.0
@@ -92,39 +95,54 @@ class App:
             self.shared.set_config(new)
         log.info("remembered adapter %s (%s, %s)", name or "?", address, kind)
 
+    def _beat(self, now: float | None = None, force: bool = False) -> None:
+        t = time.monotonic() if now is None else now
+        if force or t - self.last_beat > 10:
+            sd_notify("WATCHDOG=1")
+            self.last_beat = t
+
     def _connect(self) -> None:
         if self.sim:
             self.source.connect()
             self.target = ("AA:BB:CC:00:11:22", "ble", "Vgate iCar Pro (sim)")
+            self.last_error = ""
             return
         b = self.cfg["bluetooth"]
         if b.get("mac"):
+            self._beat(force=True)
+            log.info("connecting to configured adapter mac=%s kind=%r name=%r", b["mac"], b.get("kind", ""), b.get("name", ""))
             self.target = (b["mac"], b.get("kind", ""), b.get("name", ""))
             self.source.connect()
+            self.last_error = ""
             self._remember(b["mac"], self.source.link.kind, b.get("name", ""))
             return
         self.searching = True
         self._draw(time.monotonic(), force=True)
+        self._beat(force=True)
         try:
-            cands = bt.scan()
+            cands = bt.scan(seconds=5.0)
         finally:
             self.searching = False
         if not cands:
             raise LinkError("no OBD adapter in range")
         errors = []
         for c in cands[:AUTO_TRY]:
+            self._beat(force=True)
+            log.info("trying scanned candidate %s (%s, %r, rssi=%s)", c.address, c.kind, c.name, c.rssi)
             self.target = (c.address, c.kind, c.name)
             try:
                 self.source.connect()
             except LinkError as e:
                 errors.append(f"{c.name or c.address}: {e}")
                 continue
+            self.last_error = ""
             self._remember(c.address, self.source.link.kind, c.name)
             return
         raise LinkError("adapters found but none answered as an ELM327: " + "; ".join(errors))
 
     def _drop(self, why: str, now: float) -> None:
         log.warning("link lost: %s", why)
+        self.last_error = why
         self.source.close()
         self.link_up, self.next_connect = False, now + 1.0
         if self.scan and not self.scan.get("finished"):
@@ -167,8 +185,21 @@ class App:
                         self.scan["stop"] = True
                     job["result"] = {"cancelled": True}
                 elif job["kind"] == "scan":
-                    cands = self.source.scan() if self.sim else bt.scan()
-                    job["result"] = {"adapters": [c.as_dict() for c in cands]}
+                    self._beat(force=True)
+                    self.adapter_scan = {"active": True, "adapters": [], "error": None, "ts": time.time()}
+                    self._draw(time.monotonic())
+                    try:
+                        cands = self.source.scan() if self.sim else bt.scan(seconds=5.0, include_all=True)
+                        adapters = [c.as_dict() for c in cands]
+                        self.adapter_scan = {"active": False, "adapters": adapters, "error": None, "ts": time.time()}
+                        job["result"] = {"adapters": adapters}
+                    except Exception as e:
+                        self.adapter_scan = {"active": False, "adapters": [], "error": str(e), "ts": time.time()}
+                        raise
+                    finally:
+                        self._beat(force=True)
+                        self._draw(time.monotonic())
+                        self.next_render = 0.0
                 elif not self.link_up:
                     job["result"] = {"error": "no link to the adapter"}
                 else:
@@ -268,8 +299,9 @@ class App:
             self.last_frame, self.last_screen = raw, idx
         if self.shared:
             adapter = {"address": self.target[0], "kind": self.target[1], "name": self.target[2],
-                       "version": getattr(self.source, "version", ""), "connected": self.link_up}
-            self.shared.publish(snap, frame, self.cfg, idx, regen, adapter, self.scan_status())
+                       "version": getattr(self.source, "version", ""), "connected": self.link_up,
+                       "last_error": self.last_error}
+            self.shared.publish(snap, frame, self.cfg, idx, regen, adapter, self.scan_status(), self.adapter_scan)
 
     # ------------------------------------------------------------ loop
 
@@ -285,6 +317,8 @@ class App:
                 self.link_up, self.backoff = True, 2.0
                 self.poller.reset_link()
             except LinkError as e:
+                self.last_error = str(e)
+                self.next_render = 0.0
                 log.warning("connect failed (%s), retry in %.0fs", e, self.backoff)
                 self.next_connect, self.backoff = time.monotonic() + self.backoff, min(self.backoff * 2, 30.0)
         try:
@@ -304,9 +338,7 @@ class App:
             if self.scan and not self.scan.get("finished"):
                 self.next_render = min(self.next_render, now + 1.0)
         self.led.tick(now)
-        if now - self.last_beat > 10:
-            sd_notify("WATCHDOG=1")
-            self.last_beat = now
+        self._beat(now)
 
     def run(self, once: bool = False) -> int:
         stop = False

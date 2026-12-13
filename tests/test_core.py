@@ -1,5 +1,6 @@
 import copy
 import json
+import logging
 import re
 import shutil
 import tempfile
@@ -15,12 +16,13 @@ from types import SimpleNamespace as NS
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 from dashpi.__main__ import expand
-from dashpi.bt import Candidate, LinkError, pick_chars, rank
+from dashpi.bt import OBD_NAME, BleLink, Candidate, LinkError, RfcommLink, env_summary, pick_chars, rank
 from dashpi.config import load_config, scan_cmds, validate
 from dashpi.elm327 import EcuOffline, Elm327, parse_response, parse_supported, parse_volts
 from dashpi.icons import ICONS, draw_icon, icon_png
 from dashpi.led import Led, state_for
 from dashpi.library import LIBRARY, SENSOR_I18N, sensor_label, sensor_title
+from dashpi.logs import SafeRotatingFileHandler, ensure_ring
 from dashpi.poller import BACKGROUND_MIN_S, Poller, decode
 from dashpi.render import is_alert, regen_active, render, title_of
 from dashpi.sim import SUPPORTED, Simulator, bitmap, encode
@@ -100,6 +102,25 @@ class ElmProtocol(unittest.TestCase):
         with self.assertRaises(LinkError):
             Elm327(lambda: FakeLink(banner="Galaxy Buds")).connect()
 
+    def test_does_not_double_open_already_open_link(self):
+        class TrackedLink(FakeLink):
+            def __init__(self, is_open):
+                super().__init__()
+                self.is_open = is_open
+                self.open_calls = 0
+
+            def open(self):
+                self.open_calls += 1
+                self.is_open = True
+
+        already_open = TrackedLink(is_open=True)
+        Elm327(lambda: already_open).connect()
+        self.assertEqual(already_open.open_calls, 0)
+
+        closed = TrackedLink(is_open=False)
+        Elm327(lambda: closed).connect()
+        self.assertEqual(closed.open_calls, 1)
+
 
 def char(uuid, *props):
     return NS(uuid=uuid, properties=list(props))
@@ -128,6 +149,17 @@ class Bluetooth(unittest.TestCase):
         c = Candidate("Vgate iCar Pro", "C", "ble", -60, False, True)
         d = Candidate("OBDII", "D", "classic", -90, True, True)
         self.assertEqual([x.address for x in rank([a, b, c, d])], ["D", "C", "B", "A"])
+
+    def test_obd_name_and_link_state(self):
+        for hit in ("Viecar", "IOS-Vlink", "VEEPEAK", "OBDLink MX+", "KONNWEI"):
+            self.assertIsNotNone(OBD_NAME.search(hit), hit)
+        self.assertIsNone(OBD_NAME.search("JBL Charge 5"))
+        self.assertFalse(RfcommLink("10:21:3E:4F:F6:07").is_open)
+        self.assertFalse(BleLink("10:21:3E:4F:F6:07").is_open)
+        s = env_summary()
+        self.assertIn("af_bt=", s)
+        self.assertIn("bleak=", s)
+        self.assertIn("dbus_fast=", s)
 
 
 class Validation(unittest.TestCase):
@@ -522,6 +554,55 @@ class AppWithWeb(unittest.TestCase):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/events", timeout=5) as r:
             line = r.readline().decode()
         self.assertTrue(line.startswith("data: {"))
+
+    def test_adapter_scan_persists_in_state_and_manual_mac(self):
+        status, body = self.call("POST", "/api/adapter/scan", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(body["adapters"])
+        state = self.call("GET", "/api/state")[1]
+        ascan = state["adapter_scan"]
+        self.assertIsNotNone(ascan)
+        self.assertFalse(ascan["active"])
+        self.assertIsNone(ascan["error"])
+        self.assertEqual(ascan["adapters"][0]["name"], "Vgate iCar Pro (sim)")
+
+        status, _ = self.call("POST", "/api/adapter", {"address": "10:21:3E:4F:F6:07", "kind": "", "name": ""})
+        self.assertEqual(status, 200)
+        saved = json.loads(self.path.read_text())
+        self.assertEqual((saved["bluetooth"]["mac"], saved["bluetooth"]["kind"]), ("10:21:3E:4F:F6:07", ""))
+
+    def test_logs_endpoint_and_safe_rotating_handler(self):
+        ensure_ring()
+        marker = "dashpi-test-log-marker-10213E4FF607"
+        logging.getLogger("dashpi.test").info(marker)
+        status, body = self.call("GET", "/api/logs?lines=100")
+        self.assertEqual(status, 200)
+        self.assertTrue(any(marker in ln for ln in body["lines"]))
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/logs?download=1", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertTrue(r.headers.get("Content-Type", "").startswith("text/plain"))
+            self.assertIn("attachment", r.headers.get("Content-Disposition", ""))
+            txt = r.read().decode("utf-8")
+        self.assertIn(marker, txt)
+
+        log_path = self.tmp / "dashpi.log"
+        fh = SafeRotatingFileHandler(str(log_path), maxBytes=4096, backupCount=1, encoding="utf-8", delay=True)
+        try:
+            rec = logging.LogRecord("dashpi.test", logging.INFO, __file__, 1, marker, (), None)
+            fh.emit(rec)
+            fh.flush()
+            self.assertIn(marker, log_path.read_text(encoding="utf-8"))
+            fh.stream.close()
+            fh.stream = None
+
+            def boom(*_a, **_kw):
+                raise OSError("read-only filesystem")
+
+            fh._open = boom
+            fh.emit(rec)  # must not raise
+        finally:
+            fh.close()
 
 
 class RegenStatsTests(unittest.TestCase):

@@ -7,9 +7,10 @@
 
 import argparse
 import logging
+import os
 import sys
 
-from . import bt
+from . import bt, logs
 from .config import PROBE_AT, expand, load_config, valid_cmd
 from .elm327 import EcuOffline, Elm327
 
@@ -88,10 +89,28 @@ def main() -> int:
     p.add_argument("requests", nargs="+", help="e.g. 22114F 221100-11FF 0100")
     a = ap.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    log_file = (
+        os.path.join(os.path.dirname(os.path.abspath(a.config)), "dashpi.log")
+        if a.cmd == "run" and not a.once and not a.sim
+        else None
+    )
+    logs.setup(log_file=log_file)
     if a.cmd == "scan":
         return scan()
     cfg = load_config(a.config)
+    b = cfg["bluetooth"]
+    log.info(
+        "dashpi start pid=%d cmd=%s config=%s log_file=%s bt=(mac=%r kind=%r ch=%r timeout=%.1fs) %s",
+        os.getpid(),
+        a.cmd,
+        a.config,
+        log_file,
+        b.get("mac", ""),
+        b.get("kind", ""),
+        b.get("channel"),
+        b.get("timeout_s", 3.0),
+        bt.env_summary(),
+    )
     if a.cmd == "probe":
         return probe(cfg, a.header.upper(), a.requests)
     from .app import App
