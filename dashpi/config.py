@@ -15,7 +15,7 @@ PROBE_AT = {"ATRV", "ATI", "ATDP"}
 HEADER = re.compile(r"[0-7][0-9A-F]{2}")  # 11-bit CAN ID
 NAME = re.compile(r"[a-z0-9_]{1,24}")
 MAC = re.compile(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}")
-LANGUAGES = ("cs", "en")
+LANGUAGES = ("en", "cs")
 MAX_SCREENS = 8
 
 
@@ -120,7 +120,8 @@ def validate_pid(p: dict) -> dict:
     _str(p, "group", 16, where)
     if p.get("icon", "") not in ("", *ICONS):
         raise ValueError(f"{where}: unknown icon {p['icon']!r}")
-    p.pop("titles", None)  # library-only field
+    p.pop("titles", None)  # library-only fields
+    p.pop("labels", None)
     return p
 
 
@@ -173,8 +174,8 @@ def validate(cfg: dict) -> dict:
     disp = cfg.setdefault("display", {})
     if disp.get("rotate", 0) not in (0, 90, 180, 270):
         raise ValueError("display.rotate must be 0, 90, 180 or 270")
-    if disp.setdefault("language", "cs") not in LANGUAGES:
-        raise ValueError("display.language must be cs or en")
+    if disp.setdefault("language", "en") not in LANGUAGES:
+        raise ValueError("display.language must be en or cs")
     _num(disp, "refresh_s", 3, 1, 60, "display")
     _num(disp, "full_refresh_every", 50, 1, 1000, "display")
     _num(disp, "full_refresh_s", 600, 30, 86400, "display")

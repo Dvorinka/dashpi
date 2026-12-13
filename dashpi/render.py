@@ -2,13 +2,13 @@
 
 Focus screen (one value, like a dedicated DPF gauge):     Tiles screen (several values):
  ┌──────────────────────────────────┐                     ┌──────────────────────────────────┐
- │           ZAPLNĚNÍ DPF           │  title              │ (bt) LIVE              [+] 14.2V │
+ │          DPF SOOT LOAD           │  title              │ (bt) LIVE              [+] 14.2V │
  │                                  │                     ├─────────────────┬────────────────┤
  │             15.24g               │  big mono value     │ (dpf) SOOT  78% │ (temp) DPF     │
  │ ███████████████████░░░░░░░  76%  │  bar to regen point │     14.0 g      │    412 °C      │
  │ (temp) 412°C   (batt) 14.2V      │  sub values         ├────────┬────────┴───────┬───────┤
  └──────────────────────────────────┘                     │ (t) 88°C│ (gauge) 1850  │  ...  │
- During regen the bottom strip turns black: "PROBÍHÁ REGENERACE".
+ During regen the bottom strip turns black: "REGENERATING".
 
 A value outside warn_above / warn_below is drawn inverted. Offline states get a full-screen card.
 """
@@ -18,25 +18,26 @@ from functools import lru_cache
 from PIL import Image, ImageDraw, ImageFont
 
 from .icons import draw_icon
+from .library import sensor_label, sensor_title
 
 SANS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf")
 MONO = ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Bold.ttf")
 BLACK, WHITE = 0, 255
 
 TEXT = {
-    "cs": {
-        "regen": "PROBÍHÁ REGENERACE", "regen_bar": "REGENERACE  NEVYPÍNAT", "last": "Naposledy:",
-        "NO LINK": ("link", "BEZ SPOJENÍ", "Adaptér nenalezen, zkouším znovu"),
-        "ECU OFF": ("engine", "MOTOR VYPNUT", "Zapalování vypnuto, adaptér čeká"),
-        "WAIT": ("engine", "PŘIPOJUJI", "Čekám na řídicí jednotku"),
-        "SEARCHING": ("link", "HLEDÁM", "Hledám OBD adaptér"),
-    },
     "en": {
         "regen": "REGENERATING", "regen_bar": "REGEN  KEEP DRIVING", "last": "Last:",
         "NO LINK": ("link", "NO LINK", "Adapter not found, retrying"),
         "ECU OFF": ("engine", "ECU OFF", "Ignition off, adapter idle"),
         "WAIT": ("engine", "CONNECTING", "Waiting for the engine ECU"),
         "SEARCHING": ("link", "SEARCHING", "Looking for an OBD adapter"),
+    },
+    "cs": {
+        "regen": "PROBÍHÁ REGENERACE", "regen_bar": "REGENERACE  NEVYPÍNAT", "last": "Naposledy:",
+        "NO LINK": ("link", "BEZ SPOJENÍ", "Adaptér nenalezen, zkouším znovu"),
+        "ECU OFF": ("engine", "MOTOR VYPNUT", "Zapalování vypnuto, adaptér čeká"),
+        "WAIT": ("engine", "PŘIPOJUJI", "Čekám na řídicí jednotku"),
+        "SEARCHING": ("link", "HLEDÁM", "Hledám OBD adaptér"),
     },
 }
 OFFLINE = ("NO LINK", "ECU OFF", "WAIT", "SEARCHING")
@@ -103,8 +104,8 @@ def regen_active(values: dict, rule: dict, prev: bool = False) -> bool:
     return temp >= (off if prev else on)
 
 
-def title_of(screen: dict, pid: dict) -> str:
-    return (screen.get("title") or pid.get("title") or pid.get("label") or pid["name"]).upper()
+def title_of(screen: dict, pid: dict, lang: str = "en") -> str:
+    return (screen.get("title") or sensor_title(pid, lang)).upper()
 
 
 def _value(d, area, text, unit, fg, start, mono=False, unit_ratio=0.3):
@@ -143,7 +144,7 @@ def _frac(pid, value) -> float:
 # ---------------------------------------------------------------- focus screen
 
 
-def _focus(d, W, H, snap, cfg, screen, regen, text):
+def _focus(d, W, H, snap, cfg, screen, regen, text, lang):
     pids = {p["name"]: p for p in cfg["pids"]}
     units, values = cfg.get("units", {}), snap["values"]
     pid = pids[screen["pid"]]
@@ -159,7 +160,7 @@ def _focus(d, W, H, snap, cfg, screen, regen, text):
         draw_icon(d, "warn", pad, 3, th - 6, WHITE)
     tag = "SIM" if snap["status"] == "SIM" else ""
     tag_w = d.textlength(tag, font=font(round(th * 0.45))) + pad if tag else 0
-    title = title_of(screen, pid)
+    title = title_of(screen, pid, lang)
     side = max(tag_w, th if alert else 0)
     tf = fit(d, title, W - 2 * pad - 2 * side, th * 0.62, round(th * 0.7), mono=True)
     d.text((W / 2, th / 2 + 1), title, font=tf, fill=fg, anchor="mm")
@@ -245,7 +246,7 @@ def _focus(d, W, H, snap, cfg, screen, regen, text):
 # ---------------------------------------------------------------- tiles screen
 
 
-def _hero(d, box, pid, value, units):
+def _hero(d, box, pid, value, units, lang):
     x0, y0, x1, y1 = box
     h = y1 - y0
     alert = is_alert(pid, value)
@@ -258,7 +259,7 @@ def _hero(d, box, pid, value, units):
     if pid.get("icon"):
         draw_icon(d, pid["icon"], lx, y0 + pad, lab, fg)
         lx += lab + 3
-    d.text((lx, y0 + pad + lab / 2), pid.get("label", pid["name"]).upper(), font=font(lab), fill=fg, anchor="lm")
+    d.text((lx, y0 + pad + lab / 2), sensor_label(pid, lang).upper(), font=font(lab), fill=fg, anchor="lm")
     bottom = y1 - pad
     if pid.get("bar_max"):
         bh = max(6, round(h * 0.13))
@@ -272,7 +273,7 @@ def _hero(d, box, pid, value, units):
     _value(d, area, t, u, fg, start=round((area[3] - area[1]) * 1.35))
 
 
-def _compact(d, box, pid, value, units):
+def _compact(d, box, pid, value, units, lang):
     """Bottom-row cell: a tiny icon+unit annotation on top, the number alone below.
 
     Horizontal icon+number+unit layouts strangle the digits in narrow cells ("11.0 min"
@@ -289,7 +290,7 @@ def _compact(d, box, pid, value, units):
     pad = max(2, round(h * 0.08))
     ah = round(h * 0.3)  # annotation row height
     t, u = fmt(pid, value, units)
-    note = u or pid.get("label", pid["name"]).upper()
+    note = u or sensor_label(pid, lang).upper()
     s = ah - 2
     iw = s + 2 if pid.get("icon") else 0
     nf = fit(d, note, w - iw - 2 * pad, ah, round(ah * 0.9)) if note else font(7)
@@ -304,7 +305,7 @@ def _compact(d, box, pid, value, units):
     _value(d, (x0 + pad + 1, y0 + pad + ah, x1 - pad - 1, y1 - 2), t, "", fg, start=h, mono=True)
 
 
-def _tiles(d, W, H, snap, cfg, screen, regen, text):
+def _tiles(d, W, H, snap, cfg, screen, regen, text, lang):
     pids = {p["name"]: p for p in cfg["pids"]}
     units, values = cfg.get("units", {}), snap["values"]
     bar = round(H * (0.2 if regen else 0.15))
@@ -344,7 +345,7 @@ def _tiles(d, W, H, snap, cfg, screen, regen, text):
         for names, cell in ((screen["main"], _hero), (bottom_row, _compact)):
             for name in names:
                 y0, y1 = round(bar + i * rh), round(bar + (i + 1) * rh)
-                cell(d, (0, y0, W, y1), pids[name], values.get(name), units)
+                cell(d, (0, y0, W, y1), pids[name], values.get(name), units, lang)
                 if i:
                     d.line((0, y0, W, y0), fill=BLACK, width=2)
                 i += 1
@@ -354,7 +355,7 @@ def _tiles(d, W, H, snap, cfg, screen, regen, text):
             n = len(row)
             for i, name in enumerate(row):
                 x0, x1 = round(i * W / n), round((i + 1) * W / n)
-                cell(d, (x0, top, x1, bot), pids[name], values.get(name), units)
+                cell(d, (x0, top, x1, bot), pids[name], values.get(name), units, lang)
                 if i:
                     d.line((x0, top, x0, bot), fill=BLACK, width=2)
         if bottom_row:
@@ -364,7 +365,7 @@ def _tiles(d, W, H, snap, cfg, screen, regen, text):
 # ---------------------------------------------------------------- offline card
 
 
-def _offline(d, W, H, snap, cfg, text):
+def _offline(d, W, H, snap, cfg, text, lang):
     icon, title, sub = text[snap["status"]]
     s = round(H * 0.4)
     draw_icon(d, icon, round(W * 0.05), round(H * 0.12), s, BLACK)
@@ -382,7 +383,7 @@ def _offline(d, W, H, snap, cfg, text):
         v = snap.get("last", {}).get(name)
         if name in pids and v is not None:
             t, u = fmt(pids[name], v, cfg.get("units", {}))
-            parts.append(f"{pids[name].get('label', name)} {t}{u}")
+            parts.append(f"{sensor_label(pids[name], lang)} {t}{u}")
     if parts:
         d.line((0, H * 0.66, W, H * 0.66), fill=BLACK, width=2)
         line = text["last"] + " " + "   ".join(parts)
@@ -393,12 +394,13 @@ def render(snap: dict, cfg: dict, size: tuple[int, int], screen: int = 0, regen:
     W, H = size
     img = Image.new("1", size, WHITE)
     d = ImageDraw.Draw(img)
-    text = TEXT[cfg["display"].get("language", "cs")]
+    lang = cfg["display"].get("language", "en")
+    text = TEXT.get(lang, TEXT["en"])
     if snap["status"] in OFFLINE:
-        _offline(d, W, H, snap, cfg, text)
+        _offline(d, W, H, snap, cfg, text, lang)
         return img
     sc = cfg["screens"][screen % len(cfg["screens"])]
     if regen is None:  # standalone rendering (tests, previews); the main loop passes its hysteresis state
         regen = regen_active(snap["values"], cfg.get("regen", {}))
-    (_focus if sc["type"] == "focus" else _tiles)(d, W, H, snap, cfg, sc, regen, text)
+    (_focus if sc["type"] == "focus" else _tiles)(d, W, H, snap, cfg, sc, regen, text, lang)
     return img

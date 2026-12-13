@@ -1,66 +1,135 @@
 """Sensors you can add with one tap from the phone. Standard SAE J1979 mode 01 unless marked verify.
 
 `verify: True` = community-reported VAG data ID or uncertain scaling. Check against VCDS/OBDeleven
-before trusting it. Titles are the long names used on focus screens, per display language.
+before trusting it. Labels and titles carry English/Czech defaults per display language.
 """
 
 LIBRARY = [
     # DPF
     {"group": "DPF", "name": "soot_calc", "label": "Soot", "icon": "dpf", "cmd": "22114F", "header": "7E0",
      "length": 2, "scale": 0.01, "unit": "g", "decimals": 2, "interval_s": 5, "bar_max": 20, "warn_above": 18,
-     "verify": True, "titles": {"cs": "ZAPLNĚNÍ DPF", "en": "DPF SOOT LOAD"}},
+     "verify": True, "labels": {"en": "Soot", "cs": "Saze"}, "titles": {"en": "DPF SOOT LOAD", "cs": "ZAPLNĚNÍ DPF"}},
     {"group": "DPF", "name": "soot_meas", "label": "Soot m", "icon": "dpf", "cmd": "22208C", "header": "7E0",
      "length": 2, "scale": 0.01, "unit": "g", "decimals": 2, "interval_s": 5, "bar_max": 20,
-     "verify": True, "titles": {"cs": "SAZE MĚŘENÉ", "en": "SOOT MEASURED"}},
+     "verify": True, "labels": {"en": "Soot m", "cs": "Saze m"}, "titles": {"en": "SOOT MEASURED", "cs": "SAZE MĚŘENÉ"}},
     {"group": "DPF", "name": "soot_alt", "label": "Soot b", "icon": "dpf", "cmd": "22208B", "header": "7E0",
      "length": 2, "scale": 0.01, "unit": "g", "decimals": 2, "interval_s": 5, "bar_max": 20,
-     "verify": True, "titles": {"cs": "SAZE (ALT.)", "en": "SOOT (ALT)"}},
+     "verify": True, "labels": {"en": "Soot b", "cs": "Saze b"}, "titles": {"en": "SOOT (ALT)", "cs": "SAZE (ALT.)"}},
     {"group": "DPF", "name": "regen_time", "label": "Regen", "icon": "flame", "cmd": "22207D", "header": "7E0",
      "length": 2, "unit": "s", "interval_s": 5,
-     "verify": True, "titles": {"cs": "DÉLKA REGENERACE", "en": "REGEN DURATION"}},
+     "verify": True, "labels": {"en": "Regen", "cs": "Regen"}, "titles": {"en": "REGEN DURATION", "cs": "DÉLKA REGENERACE"}},
     {"group": "DPF", "name": "dpf_temp", "label": "DPF", "icon": "temp", "cmd": "017C", "start": 1, "length": 2,
-     "scale": 0.1, "offset": -40, "unit": "°C", "interval_s": 3, "titles": {"cs": "TEPLOTA DPF", "en": "DPF TEMP"}},
+     "scale": 0.1, "offset": -40, "unit": "°C", "interval_s": 3,
+     "labels": {"en": "DPF", "cs": "DPF"}, "titles": {"en": "DPF TEMP", "cs": "TEPLOTA DPF"}},
     {"group": "DPF", "name": "egt1", "label": "EGT", "icon": "temp", "cmd": "0178", "start": 1, "length": 2,
-     "scale": 0.1, "offset": -40, "unit": "°C", "interval_s": 3, "titles": {"cs": "TEPLOTA VÝFUKU", "en": "EXHAUST TEMP"}},
+     "scale": 0.1, "offset": -40, "unit": "°C", "interval_s": 3,
+     "labels": {"en": "EGT", "cs": "Výfuk"}, "titles": {"en": "EXHAUST TEMP", "cs": "TEPLOTA VÝFUKU"}},
     {"group": "DPF", "name": "dpf_dp", "label": "DPF dP", "icon": "air", "cmd": "017A", "start": 1, "length": 2,
      "scale": 0.01, "unit": "kPa", "decimals": 2, "interval_s": 3,
-     "verify": True, "titles": {"cs": "TLAK. DIFERENCE DPF", "en": "DPF DIFF PRESSURE"}},
+     "verify": True, "labels": {"en": "DPF dP", "cs": "DPF dP"},
+     "titles": {"en": "DPF DIFF PRESSURE", "cs": "TLAK. DIFERENCE DPF"}},
     # Engine
     {"group": "Engine", "name": "rpm", "label": "RPM", "icon": "gauge", "cmd": "010C", "length": 2, "scale": 0.25,
-     "unit": "", "interval_s": 2, "titles": {"cs": "OTÁČKY", "en": "ENGINE SPEED"}},
+     "unit": "", "interval_s": 2,
+     "labels": {"en": "RPM", "cs": "Otáčky"}, "titles": {"en": "ENGINE SPEED", "cs": "OTÁČKY"}},
     {"group": "Engine", "name": "load", "label": "Load", "icon": "gauge", "cmd": "0104", "scale": 0.392157,
-     "unit": "%", "interval_s": 2, "titles": {"cs": "ZATÍŽENÍ MOTORU", "en": "ENGINE LOAD"}},
+     "unit": "%", "interval_s": 2,
+     "labels": {"en": "Load", "cs": "Zátěž"}, "titles": {"en": "ENGINE LOAD", "cs": "ZATÍŽENÍ MOTORU"}},
     {"group": "Engine", "name": "coolant", "label": "Cool", "icon": "temp", "cmd": "0105", "offset": -40,
-     "unit": "°C", "interval_s": 5, "warn_above": 110, "titles": {"cs": "TEPLOTA CHLADIVA", "en": "COOLANT TEMP"}},
+     "unit": "°C", "interval_s": 5, "warn_above": 110,
+     "labels": {"en": "Cool", "cs": "Chladivo"}, "titles": {"en": "COOLANT TEMP", "cs": "TEPLOTA CHLADIVA"}},
     {"group": "Engine", "name": "oil_temp", "label": "Oil", "icon": "oil", "cmd": "015C", "offset": -40,
-     "unit": "°C", "interval_s": 5, "warn_above": 130, "titles": {"cs": "TEPLOTA OLEJE", "en": "OIL TEMP"}},
+     "unit": "°C", "interval_s": 5, "warn_above": 130,
+     "labels": {"en": "Oil", "cs": "Olej"}, "titles": {"en": "OIL TEMP", "cs": "TEPLOTA OLEJE"}},
     {"group": "Engine", "name": "fuel_rate", "label": "Fuel", "icon": "oil", "cmd": "015E", "length": 2,
-     "scale": 0.05, "unit": "l/h", "decimals": 1, "interval_s": 2, "titles": {"cs": "OKAMŽITÁ SPOTŘEBA", "en": "FUEL RATE"}},
+     "scale": 0.05, "unit": "l/h", "decimals": 1, "interval_s": 2,
+     "labels": {"en": "Fuel", "cs": "Spotřeba"}, "titles": {"en": "FUEL RATE", "cs": "OKAMŽITÁ SPOTŘEBA"}},
     {"group": "Engine", "name": "pedal", "label": "Pedal", "icon": "gauge", "cmd": "0149", "scale": 0.392157,
-     "unit": "%", "interval_s": 2, "titles": {"cs": "PLYNOVÝ PEDÁL", "en": "ACCEL PEDAL"}},
+     "unit": "%", "interval_s": 2,
+     "labels": {"en": "Pedal", "cs": "Pedál"}, "titles": {"en": "ACCEL PEDAL", "cs": "PLYNOVÝ PEDÁL"}},
     {"group": "Engine", "name": "runtime", "label": "Run", "icon": "engine", "cmd": "011F", "length": 2,
-     "scale": 0.0166667, "unit": "min", "interval_s": 30, "titles": {"cs": "DOBA BĚHU", "en": "RUN TIME"}},
+     "scale": 0.0166667, "unit": "min", "interval_s": 30,
+     "labels": {"en": "Run", "cs": "Běh"}, "titles": {"en": "RUN TIME", "cs": "DOBA BĚHU"}},
     # Air
     {"group": "Air", "name": "map", "label": "MAP", "icon": "air", "cmd": "010B", "unit": "kPa", "interval_s": 2,
-     "titles": {"cs": "TLAK V SÁNÍ", "en": "MANIFOLD PRESSURE"}},
+     "labels": {"en": "MAP", "cs": "MAP"}, "titles": {"en": "MANIFOLD PRESSURE", "cs": "TLAK V SÁNÍ"}},
     {"group": "Air", "name": "baro", "label": "Baro", "icon": "air", "cmd": "0133", "unit": "kPa", "interval_s": 60,
-     "titles": {"cs": "ATMOSFÉRICKÝ TLAK", "en": "BAROMETRIC"}},
+     "labels": {"en": "Baro", "cs": "Baro"}, "titles": {"en": "BAROMETRIC", "cs": "ATMOSFÉRICKÝ TLAK"}},
     {"group": "Air", "name": "maf", "label": "MAF", "icon": "air", "cmd": "0110", "length": 2, "scale": 0.01,
-     "unit": "g/s", "decimals": 1, "interval_s": 2, "titles": {"cs": "PRŮTOK VZDUCHU", "en": "AIR FLOW"}},
+     "unit": "g/s", "decimals": 1, "interval_s": 2,
+     "labels": {"en": "MAF", "cs": "MAF"}, "titles": {"en": "AIR FLOW", "cs": "PRŮTOK VZDUCHU"}},
     {"group": "Air", "name": "intake_temp", "label": "Intake", "icon": "temp", "cmd": "010F", "offset": -40,
-     "unit": "°C", "interval_s": 5, "titles": {"cs": "TEPLOTA SÁNÍ", "en": "INTAKE TEMP"}},
+     "unit": "°C", "interval_s": 5,
+     "labels": {"en": "Intake", "cs": "Sání"}, "titles": {"en": "INTAKE TEMP", "cs": "TEPLOTA SÁNÍ"}},
     {"group": "Air", "name": "ambient", "label": "Out", "icon": "temp", "cmd": "0146", "offset": -40,
-     "unit": "°C", "interval_s": 30, "titles": {"cs": "VENKOVNÍ TEPLOTA", "en": "OUTSIDE TEMP"}},
+     "unit": "°C", "interval_s": 30,
+     "labels": {"en": "Out", "cs": "Venku"}, "titles": {"en": "OUTSIDE TEMP", "cs": "VENKOVNÍ TEPLOTA"}},
     # Electrical
     {"group": "Electrical", "name": "battery", "label": "Batt", "icon": "battery", "cmd": "ATRV", "unit": "V",
-     "decimals": 1, "interval_s": 5, "warn_below": 12.0, "titles": {"cs": "NAPĚTÍ BATERIE", "en": "BATTERY"}},
+     "decimals": 1, "interval_s": 5, "warn_below": 12.0,
+     "labels": {"en": "Batt", "cs": "Baterie"}, "titles": {"en": "BATTERY", "cs": "NAPĚTÍ BATERIE"}},
     {"group": "Electrical", "name": "ecu_volts", "label": "ECU V", "icon": "battery", "cmd": "0142", "length": 2,
-     "scale": 0.001, "unit": "V", "decimals": 1, "interval_s": 5, "titles": {"cs": "NAPĚTÍ ŘJ", "en": "ECU VOLTAGE"}},
+     "scale": 0.001, "unit": "V", "decimals": 1, "interval_s": 5,
+     "labels": {"en": "ECU V", "cs": "ŘJ V"}, "titles": {"en": "ECU VOLTAGE", "cs": "NAPĚTÍ ŘJ"}},
     # Trip
     {"group": "Trip", "name": "speed", "label": "Speed", "icon": "road", "cmd": "010D", "unit": "km/h",
-     "interval_s": 2, "titles": {"cs": "RYCHLOST", "en": "SPEED"}},
+     "interval_s": 2,
+     "labels": {"en": "Speed", "cs": "Rychlost"}, "titles": {"en": "SPEED", "cs": "RYCHLOST"}},
     {"group": "Trip", "name": "fuel_level", "label": "Tank", "icon": "oil", "cmd": "012F", "scale": 0.392157,
-     "unit": "%", "interval_s": 30, "titles": {"cs": "PALIVO V NÁDRŽI", "en": "FUEL LEVEL"}},
+     "unit": "%", "interval_s": 30,
+     "labels": {"en": "Tank", "cs": "Nádrž"}, "titles": {"en": "FUEL LEVEL", "cs": "PALIVO V NÁDRŽI"}},
     {"group": "Trip", "name": "dist_clear", "label": "km DTC", "icon": "road", "cmd": "0131", "length": 2,
-     "unit": "km", "interval_s": 60, "titles": {"cs": "KM OD SMAZÁNÍ CHYB", "en": "KM SINCE DTC CLEAR"}},
+     "unit": "km", "interval_s": 60,
+     "labels": {"en": "km DTC", "cs": "km DTC"}, "titles": {"en": "KM SINCE DTC CLEAR", "cs": "KM OD SMAZÁNÍ CHYB"}},
 ]
+
+STATS_I18N = {
+    "stat_km_since": {"labels": {"en": "km regen", "cs": "km od reg"},
+                      "titles": {"en": "KM SINCE REGEN", "cs": "KM OD REGENERACE"}},
+    "stat_h_since": {"labels": {"en": "h regen", "cs": "h od reg"},
+                     "titles": {"en": "HOURS SINCE REGEN", "cs": "HODIN OD REGENERACE"}},
+    "stat_last_min": {"labels": {"en": "Last", "cs": "Délka"},
+                      "titles": {"en": "LAST REGEN", "cs": "DÉLKA REGENERACE"}},
+    "stat_avg_min": {"labels": {"en": "Avg", "cs": "Průměr"},
+                     "titles": {"en": "AVG REGEN", "cs": "PRŮMĚRNÁ DÉLKA"}},
+    "stat_count": {"labels": {"en": "Count", "cs": "Počet"},
+                   "titles": {"en": "REGEN COUNT", "cs": "POČET REGENERACÍ"}},
+    "stat_start_g": {"labels": {"en": "Start g", "cs": "Start g"},
+                     "titles": {"en": "REGEN START LOAD", "cs": "REGENERACE ZAČÍNÁ PŘI"}},
+}
+
+# Also recognize legacy v1.2.1 Czech labels on shipped stats sensors so existing configs translate seamlessly.
+_LEGACY_LABELS = {
+    "stat_km_since": {"km od reg"},
+    "stat_h_since": {"h od reg"},
+    "stat_last_min": {"délka"},
+    "stat_avg_min": {"průměr"},
+    "stat_count": {"počet"},
+}
+
+SENSOR_I18N = {
+    **{p["name"]: {"labels": p["labels"], "titles": p["titles"]} for p in LIBRARY},
+    **STATS_I18N,
+}
+
+
+def sensor_label(pid: dict, lang: str = "en") -> str:
+    """Localized short label for built-in sensors when uncustomized, else preserve user text."""
+    entry = SENSOR_I18N.get(pid["name"])
+    raw = pid.get("label") or ""
+    if entry:
+        known = {v.lower() for v in entry["labels"].values()} | _LEGACY_LABELS.get(pid["name"], set())
+        if not raw or raw.lower() in known:
+            return entry["labels"].get(lang, entry["labels"]["en"])
+    return raw or pid["name"]
+
+
+def sensor_title(pid: dict, lang: str = "en") -> str:
+    """Localized focus-screen title for built-in sensors when uncustomized, else preserve user text."""
+    entry = SENSOR_I18N.get(pid["name"])
+    raw = pid.get("title") or ""
+    if entry:
+        known = {v.lower() for v in entry["titles"].values()}
+        if not raw or raw.lower() in known:
+            return entry["titles"].get(lang, entry["titles"]["en"])
+    return raw or sensor_label(pid, lang)

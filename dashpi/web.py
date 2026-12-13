@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from .config import HEADER, MAC, PROBE_AT, save_config, scan_cmds, valid_cmd, validate
 from .icons import ICONS, icon_png
-from .library import LIBRARY
+from .library import LIBRARY, SENSOR_I18N, sensor_label
 from .render import fmt, is_alert
 
 log = logging.getLogger(__name__)
@@ -95,6 +95,7 @@ class Shared:
 
     def publish(self, snap: dict, frame, cfg: dict, screen: int, regen: bool, adapter: dict, scan: dict | None = None) -> None:
         units = cfg.get("units", {})
+        lang = cfg.get("display", {}).get("language", "en")
         items = []
         for p in cfg["pids"]:
             if not p.get("enabled", True):
@@ -103,7 +104,7 @@ class Shared:
             health = snap["health"].get(p["name"], "waiting")
             old = v is None and health == "stale"  # phone keeps the last reading, dimmed
             text, unit = fmt(p, snap["last"].get(p["name"]) if old else v, units)
-            items.append({"name": p["name"], "label": p.get("label", p["name"]), "icon": p.get("icon", ""),
+            items.append({"name": p["name"], "label": sensor_label(p, lang), "icon": p.get("icon", ""),
                           "text": text, "unit": unit, "alert": is_alert(p, v), "verify": p.get("verify", False),
                           "health": health, "old": old})
         buf = io.BytesIO()
@@ -178,7 +179,7 @@ def make_handler(shared: Shared):
             elif path == "/api/config":
                 self._json(200, {"config": shared.config(), "icons": list(ICONS)})
             elif path == "/api/library":
-                self._json(200, {"library": LIBRARY})
+                self._json(200, {"library": LIBRARY, "sensor_i18n": SENSOR_I18N})
             elif path == "/frame.png":
                 with shared.cond:
                     frame = shared.frame

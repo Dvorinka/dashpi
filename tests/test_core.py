@@ -1,5 +1,6 @@
 import copy
 import json
+import re
 import shutil
 import tempfile
 import threading
@@ -18,9 +19,9 @@ from dashpi.config import load_config, scan_cmds, validate
 from dashpi.elm327 import EcuOffline, Elm327, parse_response, parse_supported, parse_volts
 from dashpi.icons import ICONS, draw_icon, icon_png
 from dashpi.led import Led, state_for
-from dashpi.library import LIBRARY
+from dashpi.library import LIBRARY, SENSOR_I18N, sensor_label, sensor_title
 from dashpi.poller import BACKGROUND_MIN_S, Poller, decode
-from dashpi.render import is_alert, regen_active, render
+from dashpi.render import is_alert, regen_active, render, title_of
 from dashpi.sim import SUPPORTED, Simulator, bitmap, encode
 
 CONFIG = Path(__file__).resolve().parent.parent / "config.json"
@@ -416,12 +417,40 @@ class AppWithWeb(unittest.TestCase):
         _, body = self.call("GET", "/api/config")
         screens = body["config"]["screens"]
         screens.append({"type": "focus", "pid": "coolant", "sub": []})
-        status, _ = self.call("PUT", "/api/config", {"screens": screens, "display": {"screen": 2, "language": "en"}})
+        status, _ = self.call("PUT", "/api/config", {"screens": screens, "display": {"screen": 2, "language": "cs"}})
         self.assertEqual(status, 200)
         saved = json.loads(self.path.read_text())
-        self.assertEqual((len(saved["screens"]), saved["display"]["language"]), (4, "en"))
+        self.assertEqual((len(saved["screens"]), saved["display"]["language"]), (4, "cs"))
         time.sleep(0.3)
         self.assertEqual(len(self.app.cfg["screens"]), 4)
+
+    def test_language_switch_updates_library_and_live_items(self):
+        status, lib = self.call("GET", "/api/library")
+        self.assertEqual(status, 200)
+        self.assertIn("soot_calc", lib["sensor_i18n"])
+        self.assertIn("stat_count", lib["sensor_i18n"])
+
+        def labels():
+            return {it["name"]: it["label"] for it in self.call("GET", "/api/state")[1]["items"]}
+
+        cur = labels()
+        self.assertEqual((cur["soot_calc"], cur["stat_count"]), ("Soot", "Count"))
+
+        self.assertEqual(self.call("PUT", "/api/config", {"display": {"language": "cs"}})[0], 200)
+        for _ in range(30):
+            time.sleep(0.1)
+            cur = labels()
+            if cur.get("soot_calc") == "Saze":
+                break
+        self.assertEqual((cur["soot_calc"], cur["stat_count"]), ("Saze", "Počet"))
+
+        self.assertEqual(self.call("PUT", "/api/config", {"display": {"language": "en"}})[0], 200)
+        for _ in range(30):
+            time.sleep(0.1)
+            cur = labels()
+            if cur.get("soot_calc") == "Soot":
+                break
+        self.assertEqual((cur["soot_calc"], cur["stat_count"]), ("Soot", "Count"))
 
     def test_rejections(self):
         self.assertEqual(self.call("PUT", "/api/config", {"screens": []})[0], 400)
@@ -472,10 +501,6 @@ class AppWithWeb(unittest.TestCase):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/events", timeout=5) as r:
             line = r.readline().decode()
         self.assertTrue(line.startswith("data: {"))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class RegenStatsTests(unittest.TestCase):
@@ -565,3 +590,88 @@ class VirtualSensor(unittest.TestCase):
         self.assertEqual(stats["type"], "tiles")
         for name in (*stats["main"], *stats["bottom"]):
             self.assertTrue(name.startswith("stat_"))
+
+
+class LanguageTests(unittest.TestCase):
+    def test_default_language_is_english(self):
+        c = cfg()
+        self.assertEqual(c["display"]["language"], "en")
+        del c["display"]["language"]
+        validate(c)
+        self.assertEqual(c["display"]["language"], "en")
+
+    def test_sensor_i18n_tables_complete_and_bounded(self):
+        c = cfg()
+        for p in c["pids"]:
+            self.assertIn(p["name"], SENSOR_I18N)
+        for name, entry in SENSOR_I18N.items():
+            for lang in ("en", "cs"):
+                self.assertIn(lang, entry["labels"], name)
+                self.assertIn(lang, entry["titles"], name)
+                self.assertTrue(1 <= len(entry["labels"][lang]) <= 10, (name, lang, entry["labels"][lang]))
+                self.assertTrue(1 <= len(entry["titles"][lang]) <= 24, (name, lang, entry["titles"][lang]))
+        for entry in LIBRARY:
+            self.assertEqual(entry["label"], entry["labels"]["en"])
+
+    def test_sensor_label_and_title_preserve_custom_overrides(self):
+        soot = {"name": "soot_calc", "label": "Soot", "title": "DPF SOOT LOAD"}
+        self.assertEqual(sensor_label(soot, "cs"), "Saze")
+        self.assertEqual(sensor_title(soot, "cs"), "ZAPLNĚNÍ DPF")
+
+        legacy_soot = {"name": "soot_calc", "label": "Soot", "title": "ZAPLNĚNÍ DPF"}
+        legacy_count = {"name": "stat_count", "label": "POČET", "title": "POČET REGENERACÍ"}
+        legacy_km = {"name": "stat_km_since", "label": "KM OD REG", "title": "KM OD REGENERACE"}
+        self.assertEqual(sensor_title(legacy_soot, "en"), "DPF SOOT LOAD")
+        self.assertEqual((sensor_label(legacy_count, "en"), sensor_label(legacy_km, "en")), ("Count", "km regen"))
+        self.assertEqual((sensor_label(legacy_count, "cs"), sensor_label(legacy_km, "cs")), ("Počet", "km od reg"))
+
+        empty = {"name": "soot_calc", "label": "", "title": ""}
+        self.assertEqual((sensor_label(empty, "en"), sensor_title(empty, "en")), ("Soot", "DPF SOOT LOAD"))
+        self.assertEqual((sensor_label(empty, "cs"), sensor_title(empty, "cs")), ("Saze", "ZAPLNĚNÍ DPF"))
+
+        custom = {"name": "soot_calc", "label": "My Soot", "title": "MY CUSTOM DPF"}
+        self.assertEqual((sensor_label(custom, "cs"), sensor_title(custom, "cs")), ("My Soot", "MY CUSTOM DPF"))
+        self.assertEqual(title_of({"type": "focus", "title": "Custom Screen"}, soot, "cs"), "CUSTOM SCREEN")
+
+        unknown = {"name": "custom_1", "label": "Boost", "title": "TURBO BOOST"}
+        self.assertEqual((sensor_label(unknown, "cs"), sensor_title(unknown, "cs")), ("Boost", "TURBO BOOST"))
+
+    def test_render_differs_across_languages_landscape_and_portrait(self):
+        c = cfg()
+        values = {"soot_calc": 14.2, "dpf_temp": 612, "battery": 13.9, "coolant": 88, "rpm": 1900,
+                  "stat_km_since": 120, "stat_h_since": 2.1, "stat_last_min": 11.0,
+                  "stat_avg_min": 12.0, "stat_count": 4, "stat_start_g": 17.0}
+        for size in ((250, 122), (122, 250)):
+            for screen, status in ((0, "LIVE"), (0, "NO LINK"), (2, "LIVE")):
+                frames = {}
+                for lang in ("en", "cs"):
+                    c["display"]["language"] = lang
+                    frames[lang] = render({"status": status, "values": values, "last": values}, c, size, screen).tobytes()
+                self.assertNotEqual(frames["en"], frames["cs"], (size, screen, status))
+
+    def test_html_i18n_parity_and_notes(self):
+        html = (Path(__file__).resolve().parent.parent / "dashpi" / "static" / "index.html").read_text(encoding="utf-8")
+        m_i18n = re.search(r"const I18N = (\{.*?\});\n\nconst SENSOR_NOTES_CS = (\{.*?\});", html, re.S)
+        self.assertIsNotNone(m_i18n, "could not locate I18N and SENSOR_NOTES_CS blocks")
+        i18n = json.loads(m_i18n.group(1))
+        notes_cs = json.loads(m_i18n.group(2))
+
+        self.assertEqual(set(i18n), {"en", "cs"})
+        self.assertEqual(set(i18n["en"]), set(i18n["cs"]))
+        for lang in ("en", "cs"):
+            for key, val in i18n[lang].items():
+                self.assertTrue(isinstance(val, str) and val.strip(), (lang, key))
+
+        attr_keys = re.findall(r'data-i18n(?:-(?:placeholder|alt))?="([^"]+)"', html)
+        self.assertTrue(attr_keys)
+        for key in attr_keys:
+            self.assertIn(key, i18n["en"], key)
+            self.assertIn(key, i18n["cs"], key)
+
+        for p in cfg()["pids"]:
+            if p.get("note"):
+                self.assertTrue(notes_cs.get(p["name"]), p["name"])
+
+
+if __name__ == "__main__":
+    unittest.main()

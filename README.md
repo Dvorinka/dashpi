@@ -39,10 +39,10 @@ of this README is the manual setup and the reference documentation.
 | ![](docs/screen-tiles.png) | ![](docs/screen-offline.png) | ![](docs/screen-searching.png) |
 
 - **Single-value screen** (the default): one large number with its title, a fill bar with %,
-  and up to three small values underneath. Out of the box this is `ZAPLNĚNÍ DPF`: soot in grams,
+  and up to three small values underneath. Out of the box this is `DPF SOOT LOAD`: soot in grams,
   with DPF temperature and battery voltage below.
-- **Regeneration:** the bottom row becomes an inverted `PROBÍHÁ REGENERACE` notice. On a tiles
-  screen, the status bar becomes a taller `REGENERACE  NEVYPÍNAT` banner. If **Regen screen** is
+- **Regeneration:** the bottom row becomes an inverted `REGENERATING` notice. On a tiles
+  screen, the status bar becomes a taller `REGEN  KEEP DRIVING` banner. If **Regen screen** is
   set, the display switches to that screen for as long as the regen lasts, whatever else was
   showing.
 - **Alerts:** a value past `warn_above` / `warn_below` gets an inverted title with a warning
@@ -52,7 +52,9 @@ of this README is the manual setup and the reference documentation.
   after you get out.
 - **Screens:** up to 8, each a single-value screen or a tiles screen (1-3 main tiles, 0-4 bottom
   tiles, one status-bar value). You pick which one shows, or rotate through them every 10/30/60 s.
-- **Language:** Czech (default) or English for the fixed texts. Sensor titles are your own text.
+- **Language:** English (default) or Czech across both the e-paper display (fixed texts and
+  built-in sensor names/titles) and the phone app, switchable from the header pill or
+  **Screens > Display**. Custom sensor titles stay untouched.
 
 ## Regeneration statistics
 
@@ -91,7 +93,8 @@ applies without a restart.
   every sensor with its icon and health (Not in this car, No data, Stale). A stale sensor keeps
   its last reading, dimmed.
 - **Screens:** add, edit, reorder and delete screens. Set rotation, the regen screen, regen
-  detection, language, units, upside-down mounting and refresh rate.
+  detection, language (also switchable from the header), units, orientation, onboard LED and
+  refresh rate.
 - **Sensors:** turn sensors on or off, edit them, or add more from the built-in library. Each
   library group shows how many more sensors it has. You can also add a custom request.
 - **Car:** the connected adapter (name, MAC, Classic or BLE, ELM version), **Search for
@@ -159,7 +162,7 @@ Entries marked **Unverified** are community reports for EA288/EDC17. Check them 
 pip install Pillow
 python -m dashpi run --sim --display png            # phone app on http://localhost:8080, frame in preview.png
 python -m dashpi run --sim --sim-at 250 --display png --once   # one frame mid-regen
-python -m unittest                                 # 47 tests, includes the HTTP API, SSE, the scanner and the LED
+python -m unittest                                 # 53 tests, includes the HTTP API, SSE, the scanner, the LED and i18n
 ```
 
 The simulator runs a 300 s loop: soot climbs from 6 to 18 g, then a 60 s regen burns it off.
@@ -174,8 +177,8 @@ dashpi/bt.py             Bluetooth: Classic RFCOMM, BLE UART (bleak), scan, rank
 dashpi/elm327.py         ELM327 setup, header switching, single-reply mode, reply parsing
 dashpi/poller.py         per-sensor scheduling, priority polling, supported-PID detection, health
 dashpi/app.py            main loop: auto-connect, watchdogs, screen choice, systemd notify
-dashpi/library.py        built-in sensor library
-dashpi/render.py         snapshot -> 1-bit image (pure function), Czech/English texts
+dashpi/library.py        built-in sensor library and English/Czech labels/titles
+dashpi/render.py         snapshot -> 1-bit image (pure function), English/Czech texts
 dashpi/icons.py          vector icons drawn with Pillow, also served to the phone
 dashpi/display.py        e-paper (partial + periodic full refresh) or PNG output
 dashpi/led.py            onboard LED control through sysfs, in-process blink patterns
