@@ -874,6 +874,14 @@ class ConfigFallback(unittest.TestCase):
         c = load_config(str(self.path))
         self.assertEqual(c["display"]["language"], good["display"]["language"])
 
+    def test_log_file_retains_a_long_test(self):
+        from dashpi import logs
+
+        logs.setup(str(self.tmp / "dashpi.log"))
+        fh = logs._file_handler
+        self.assertIsNotNone(fh)
+        self.assertEqual((fh.maxBytes, fh.backupCount), (1024 * 1024, 3))
+
     def test_both_broken_boot_package_defaults(self):
         self.path.write_bytes(b"")
         (self.tmp / "dashpi.json.bak").write_text("{nope")

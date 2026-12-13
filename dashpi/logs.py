@@ -126,7 +126,7 @@ def setup(log_file: str | None = None) -> RingHandler:
 
     _log_file = log_file
     if log_file:
-        fh = SafeRotatingFileHandler(log_file, maxBytes=256 * 1024, backupCount=1, encoding="utf-8", delay=True)
+        fh = SafeRotatingFileHandler(log_file, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8", delay=True)
         fh.setLevel(logging.INFO)
         fh.setFormatter(logging.Formatter(FMT, DATEFMT))
         for name, _ in _LOG_TARGETS:

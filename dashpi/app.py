@@ -400,6 +400,10 @@ class App:
         if not self._boot_diag_done and now - self._boot_mono >= 45.0:
             self._boot_diag_done = True
             self._maybe_save_diag("post-boot", force=True)
+        elif self._boot_diag_done and now - self._last_diag_save >= 900.0:
+            # Long drives: keep a fresh snapshot on the card so a power cut mid-drive
+            # still leaves recent state + the DEBUG ring (raw ELM replies) behind.
+            self._maybe_save_diag("periodic")
 
     def run(self, once: bool = False) -> int:
         stop = False
