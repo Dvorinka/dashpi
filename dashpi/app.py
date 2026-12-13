@@ -1,10 +1,12 @@
 """Main loop: find and keep the adapter, poll, pick the screen, draw, serve the phone."""
 
 import copy
+import json
 import logging
 import os
 import signal
 import socket
+import threading
 import time
 
 from . import bt, logs
@@ -66,6 +68,10 @@ class App:
         self.regen = False  # hysteresis memory for temperature-inferred regen detection
         self.backoff, self.next_connect, self.next_render = 2.0, 0.0, 0.0
         self.last_frame, self.last_screen, self.last_beat = None, None, 0.0
+        self._boot_mono = time.monotonic()
+        self._boot_diag_done = False
+        self._last_diag_save = 0.0
+        self._diag_busy = False
         self.shared = self.server = None
         if web and cfg.get("web", {}).get("enabled", True):
             from . import web as webapp
@@ -101,6 +107,39 @@ class App:
         if force or t - self.last_beat > 10:
             sd_notify("WATCHDOG=1")
             self.last_beat = t
+
+    def _maybe_save_diag(self, reason: str, force: bool = False) -> None:
+        diag_path = logs.get_diag_file()
+        if self.sim or not diag_path or self._diag_busy:
+            return
+        now = time.monotonic()
+        if not force and now - self._last_diag_save < 30.0:
+            return
+        self._diag_busy = True
+        self._last_diag_save = now
+        cfg = copy.deepcopy(self.cfg)
+        if self.shared:
+            with self.shared.cond:
+                state_dict = json.loads(self.shared.state_json)
+        else:
+            state_dict = {
+                "adapter": {"address": self.target[0], "kind": self.target[1], "name": self.target[2],
+                            "version": getattr(self.source, "version", ""), "connected": self.link_up,
+                            "last_error": self.last_error},
+                "adapter_scan": self.adapter_scan,
+            }
+
+        def _worker() -> None:
+            try:
+                text = logs.collect_diagnostics(cfg, state_dict)
+                if logs.write_diagnostics(diag_path, text):
+                    log.info("saved diagnostics to %s (%s)", diag_path, reason)
+            except Exception:  # noqa: BLE001 - best-effort diagnostics
+                log.debug("background diagnostics save failed", exc_info=True)
+            finally:
+                self._diag_busy = False
+
+        threading.Thread(target=_worker, name="diag-save", daemon=True).start()
 
     def _connect(self) -> None:
         if self.sim:
@@ -207,6 +246,7 @@ class App:
                         self._beat(force=True)
                         self._draw(time.monotonic())
                         self.next_render = 0.0
+                        self._maybe_save_diag("adapter scan")
                 elif not self.link_up:
                     job["result"] = {"error": "no link to the adapter"}
                 else:
@@ -328,6 +368,7 @@ class App:
                 self.next_render = 0.0
                 log.warning("connect failed (%s), retry in %.0fs", e, self.backoff)
                 self.next_connect, self.backoff = time.monotonic() + self.backoff, min(self.backoff * 2, 30.0)
+                self._maybe_save_diag("connect failed")
         try:
             if self.shared:
                 self._run_jobs()
@@ -346,6 +387,9 @@ class App:
                 self.next_render = min(self.next_render, now + 1.0)
         self.led.tick(now)
         self._beat(now)
+        if not self._boot_diag_done and now - self._boot_mono >= 15.0:
+            self._boot_diag_done = True
+            self._maybe_save_diag("post-boot", force=True)
 
     def run(self, once: bool = False) -> int:
         stop = False

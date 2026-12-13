@@ -24,7 +24,7 @@ from dashpi.elm327 import EcuOffline, Elm327, parse_response, parse_supported, p
 from dashpi.icons import ICONS, draw_icon, icon_png
 from dashpi.led import Led, state_for
 from dashpi.library import LIBRARY, SENSOR_I18N, sensor_label, sensor_title
-from dashpi.logs import SafeRotatingFileHandler, ensure_ring
+from dashpi.logs import SafeRotatingFileHandler, ensure_ring, write_diagnostics
 from dashpi.poller import BACKGROUND_MIN_S, Poller, decode
 from dashpi.render import is_alert, regen_active, render, title_of
 from dashpi.sim import SUPPORTED, Simulator, bitmap, encode
@@ -122,6 +122,44 @@ class ElmProtocol(unittest.TestCase):
         closed = TrackedLink(is_open=False)
         Elm327(lambda: closed).connect()
         self.assertEqual(closed.open_calls, 1)
+
+    def test_atat1_failure_is_nonfatal_and_compact_question_fallback(self):
+        class FlakyAtLink(FakeLink):
+            def transact(self, cmd, timeout):
+                self.sent.append(cmd)
+                if cmd == "ATZ":
+                    return "\r\rELM327 v2.1\r>"
+                if cmd == "ATAT1":
+                    return "?\r>"
+                if cmd.startswith("AT"):
+                    return "OK\r>"
+                if cmd == "010C1":
+                    return "?>"  # no space before prompt
+                if cmd == "010C":
+                    return "410C1AF8\r>"
+                return "NO DATA\r>"
+
+        link = FlakyAtLink()
+        elm = Elm327(lambda: link)
+        elm.connect()
+        self.assertEqual(elm.query("7E0", "010C"), bytes([0x1A, 0xF8]))
+        self.assertEqual(link.sent.count("010C1"), 1)
+
+    def test_version_falls_back_to_ati(self):
+        class QuietAtzLink(FakeLink):
+            def transact(self, cmd, timeout):
+                self.sent.append(cmd)
+                if cmd == "ATZ":
+                    return "\r\r>"
+                if cmd == "ATI":
+                    return "ELM327 v1.5\r>"
+                if cmd.startswith("AT"):
+                    return "OK\r>"
+                return "NO DATA\r>"
+
+        elm = Elm327(lambda: QuietAtzLink())
+        elm.connect()
+        self.assertEqual(elm.version, "ELM327 v1.5")
 
 
 def char(uuid, *props):
@@ -710,6 +748,26 @@ class AppWithWeb(unittest.TestCase):
             fh.emit(rec)  # must not raise
         finally:
             fh.close()
+
+    def test_diagnostics_endpoint_and_write_diagnostics(self):
+        ensure_ring()
+        t0 = time.monotonic()
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/diagnostics", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertTrue(r.headers.get("Content-Type", "").startswith("text/plain"))
+            body = r.read().decode("utf-8")
+        self.assertLess(time.monotonic() - t0, 5.0)
+        for hdr in ("=== SUMMARY ===", "=== CONFIG & STATE ===", "=== DASHPI MEMORY RING (DEBUG+) ==="):
+            self.assertIn(hdr, body)
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/diagnostics?download=1", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn('filename="dashpi-diagnostics.txt"', r.headers.get("Content-Disposition", ""))
+
+        diag_out = self.tmp / "dashpi-diag.txt"
+        self.assertTrue(write_diagnostics(str(diag_out), body))
+        self.assertEqual(diag_out.read_text(encoding="utf-8"), body)
+        self.assertFalse(write_diagnostics(str(self.tmp / "missing" / "dashpi-diag.txt"), body))
 
 
 class RegenStatsTests(unittest.TestCase):

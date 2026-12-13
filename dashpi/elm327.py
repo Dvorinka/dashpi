@@ -85,6 +85,7 @@ class Elm327:
         if not getattr(self.link, "is_open", False):
             self.link.open()
         self._header = None
+        ati = ""
         banner = self._cmd("ATZ", timeout=5)  # full reset, prints the version banner
         log.info("ELM init ATZ -> %r", banner.strip())
         if "ELM" not in banner.upper():
@@ -92,10 +93,18 @@ class Elm327:
             log.info("ELM init ATI -> %r", ati.strip())
             if "ELM" not in ati.upper():
                 raise LinkError(f"not an ELM327 (answered {banner.strip()!r})")
-        self.version = next((ln.strip() for ln in banner.replace("\r", "\n").split("\n") if "ELM" in ln.upper()), "ELM327")
+        self.version = next(
+            (ln.strip() for ln in f"{banner}\n{ati}".replace("\r", "\n").split("\n") if "ELM" in ln.upper()),
+            "ELM327",
+        )
         # ATSP6 = ISO 15765-4 CAN 11-bit 500k, what VAG MQB/PQ diesels use. Skips the slow auto-search.
-        for c in ("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", f"ATSP{self.protocol}"):
+        for c in ("ATE0", "ATL0", "ATS0", "ATH0"):
             self._expect_ok(c, quiet=False)
+        at1 = self._cmd("ATAT1")
+        log.info("ELM init ATAT1 -> %r", at1.strip())
+        if "OK" not in at1:
+            log.warning("ELM init ATAT1 rejected (%r); continuing", at1.strip())
+        self._expect_ok(f"ATSP{self.protocol}", quiet=False)
         log.info("%s ready over %s", self.version, getattr(self.link, "kind", "link"))
 
     def close(self) -> None:
@@ -110,7 +119,7 @@ class Elm327:
         self._set_header(header)
         if self._single_reply and header.upper() != "7DF":
             reply = self._cmd(cmd + "1", timeout)
-            if "?" not in reply.split():
+            if "?" not in reply.replace(">", " ").split():
                 return parse_response(cmd, reply)
             self._single_reply = False  # old clone without response-count support
             log.info("adapter ignores response counts; using plain requests")

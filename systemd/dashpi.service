@@ -6,7 +6,7 @@ Wants=bluetooth.target
 [Service]
 # Change User and paths to your account (Bookworm and later have no default pi user).
 User=pi
-SupplementaryGroups=bluetooth
+SupplementaryGroups=bluetooth adm systemd-journal
 WorkingDirectory=/home/pi/dashpi
 ExecStart=/home/pi/dashpi/.venv/bin/python -m dashpi run --config /boot/firmware/dashpi.json
 # The app reports READY and pings the watchdog every 10 s; a hang longer than 120 s gets it restarted.

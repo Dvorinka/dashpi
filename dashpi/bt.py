@@ -16,6 +16,7 @@ import logging
 import re
 import socket
 import threading
+import time
 from dataclasses import asdict, dataclass
 
 log = logging.getLogger(__name__)
@@ -325,8 +326,9 @@ class BleLink:
 def open_link(address: str, kind: str, channel: int | None = None):
     """Open a link of the given kind. Unknown kind: try Classic, then BLE."""
     log.info("open_link(%s, kind=%r, channel=%r)", address, kind, channel)
+    kinds = [kind] if kind in ("classic", "ble") else ["classic", "ble"]
     errors = []
-    for k in [kind] if kind in ("classic", "ble") else ["classic", "ble"]:
+    for i, k in enumerate(kinds):
         if k == "ble" and not available():
             errors.append("BLE needs bleak (apt install python3-bleak)")
             continue
@@ -343,6 +345,8 @@ def open_link(address: str, kind: str, channel: int | None = None):
         except LinkError as e:
             log.info("%s transport failed for %s: %s", k, address, e)
             errors.append(str(e))
+            if i + 1 < len(kinds):
+                time.sleep(0.5)
     msg = "; ".join(errors)
     log.warning("open_link(%s) failed: %s", address, msg)
     raise LinkError(msg)
@@ -473,7 +477,9 @@ def scan(seconds: float = 5.0, include_all: bool = False) -> list[Candidate]:
     by_addr: dict[str, Candidate] = {}
     errors: list[str] = []
     ok = False
-    for label, coro_fn in (("ble", _scan_ble), ("classic", _scan_classic)):
+    for i, (label, coro_fn) in enumerate((("ble", _scan_ble), ("classic", _scan_classic))):
+        if i > 0:
+            time.sleep(0.3)
         try:
             for c in loop.run(coro_fn(seconds, include_all), seconds + 15):
                 if c.address not in by_addr or c.paired:
@@ -580,6 +586,8 @@ async def _pair(address: str) -> None:
             raise LinkError("device not found by BlueZ Classic discovery")
 
         val = lambda k, default=None: dev_props[k].value if (dev_props and k in dev_props) else default  # noqa: E731
+        uuids = [u.lower() for u in val("UUIDs", [])]
+        addr_type = (val("AddressType") or "").lower()
         log.info(
             "BlueZ Device1 %s: name=%r addr_type=%s paired=%s trusted=%s connected=%s rssi=%s uuids=%s",
             address,
@@ -589,8 +597,11 @@ async def _pair(address: str) -> None:
             val("Trusted"),
             val("Connected"),
             val("RSSI"),
-            [u.lower() for u in val("UUIDs", [])][:8],
+            uuids[:8],
         )
+        if addr_type == "random" or (any(u in BLE_UART_SERVICES for u in uuids) and SPP_UUID not in uuids):
+            log.info("skipping Classic pairing for %s: appears BLE-only (addr_type=%s)", address, addr_type or "?")
+            raise LinkError("BLE-only device")
 
         obj = await _bluez(bus, path)
         dev = obj.get_interface("org.bluez.Device1")

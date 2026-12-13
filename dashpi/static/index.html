@@ -254,8 +254,10 @@ nav button.on { color: var(--text); }
       <button type="button" class="btn sm" id="logs-refresh" data-testid="logs-refresh" data-i18n="logs_refresh">Refresh</button>
       <button type="button" class="btn sm" id="logs-copy" data-testid="logs-copy" data-i18n="logs_copy">Copy</button>
       <a class="btn sm" id="logs-download" data-testid="logs-download" href="/api/logs?download=1" data-i18n="logs_download">Download</a>
+      <a class="btn sm primary" id="logs-diag" data-testid="logs-diag" href="/api/diagnostics?download=1" data-i18n="logs_diag">Full report</a>
     </div>
     <pre class="logbox" id="log-box" data-testid="log-box"></pre>
+    <p class="note" data-i18n="logs_sd_note">Saved on the SD card boot partition as dashpi.log and dashpi-diag.txt.</p>
   </div>
 </section>
 
@@ -308,6 +310,8 @@ const I18N = {
     "logs_copy": "Copy",
     "logs_copied": "Log copied",
     "logs_download": "Download",
+    "logs_diag": "Full report",
+    "logs_sd_note": "Saved on the SD card boot partition as dashpi.log and dashpi-diag.txt.",
     "logs_empty": "No log entries yet.",
     "logs_loading": "Loading logs...",
     "logs_err": "Could not load logs: {err}",
@@ -487,6 +491,8 @@ const I18N = {
     "logs_copy": "Kopírovat",
     "logs_copied": "Log zkopírován",
     "logs_download": "Stáhnout",
+    "logs_diag": "Celý report",
+    "logs_sd_note": "Ukládá se také na boot oddíl SD karty jako dashpi.log a dashpi-diag.txt.",
     "logs_empty": "Zatím žádné záznamy.",
     "logs_loading": "Načítám logy...",
     "logs_err": "Nepodařilo se načíst logy: {err}",

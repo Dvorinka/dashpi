@@ -132,9 +132,11 @@ def make_handler(shared: Shared):
         def log_message(self, fmt, *args):  # keep journald quiet
             log.debug(fmt, *args)
 
-        def _send(self, code: int, body: bytes, ctype: str, cache: bool = False) -> None:
+        def _send(self, code: int, body: bytes, ctype: str, cache: bool = False, disposition: str | None = None) -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
+            if disposition:
+                self.send_header("Content-Disposition", disposition)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
             self.end_headers()
@@ -193,16 +195,19 @@ def make_handler(shared: Shared):
                 if qs.get("download") == ["1"] or qs.get("format") == ["text"]:
                     lines = logs.get_lines(n)
                     body = ("\n".join(lines) + "\n").encode("utf-8") if lines else b""
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/plain; charset=utf-8")
-                    if qs.get("download") == ["1"]:
-                        self.send_header("Content-Disposition", 'attachment; filename="dashpi.log"')
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    self.wfile.write(body)
+                    disp = 'attachment; filename="dashpi.log"' if qs.get("download") == ["1"] else None
+                    self._send(200, body, "text/plain; charset=utf-8", disposition=disp)
                 else:
                     self._json(200, {"lines": logs.get_lines(n), "log_file": logs.get_log_file()})
+            elif path == "/api/diagnostics":
+                qs = parse_qs(urlsplit(self.path).query)
+                with shared.cond:
+                    state = json.loads(shared.state_json)
+                text = logs.collect_diagnostics(shared.config(), state)
+                if diag_file := logs.get_diag_file():
+                    logs.write_diagnostics(diag_file, text)
+                disp = 'attachment; filename="dashpi-diagnostics.txt"' if qs.get("download") == ["1"] else None
+                self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8", disposition=disp)
             elif path == "/frame.png":
                 with shared.cond:
                     frame = shared.frame

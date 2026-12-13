@@ -101,7 +101,8 @@ def main() -> int:
     cfg = load_config(a.config)
     b = cfg["bluetooth"]
     log.info(
-        "dashpi start pid=%d cmd=%s config=%s log_file=%s bt=(mac=%r kind=%r ch=%r timeout=%.1fs) %s",
+        "=== dashpi boot pid=%d cmd=%s config=%s log_file=%s bt=(mac=%r kind=%r ch=%r timeout=%.1fs) %s ===",
+        os.getpid(),
         os.getpid(),
         a.cmd,
         a.config,
