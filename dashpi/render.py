@@ -144,15 +144,26 @@ def _frac(pid, value) -> float:
 # ---------------------------------------------------------------- focus screen
 
 
+def _fit_sub_fonts(d, items, start_s: int, max_w: float):
+    """Shrink sub-strip icon+text size until every cell fits max_w."""
+    for s in range(max(8, start_s), 7, -1):
+        vf, uf = font(s + 2, True), font(round(s * 0.66), True)
+        if all((s + 4 if sp.get("icon") else 0) + d.textlength(t, font=vf) + d.textlength(u, font=uf) <= max_w
+               for sp, t, u in items):
+            return s, vf, uf
+    return 8, font(10, True), font(5, True)
+
+
 def _focus(d, W, H, snap, cfg, screen, regen, text, lang):
     pids = {p["name"]: p for p in cfg["pids"]}
     units, values = cfg.get("units", {}), snap["values"]
     pid = pids[screen["pid"]]
     v = values.get(pid["name"])
-    pad = max(3, round(H * 0.03))
+    short = min(W, H)
+    pad = max(3, round(short * 0.03))
 
     # Title row; inverted with a warning icon when the value is out of range
-    th = round(H * 0.18)
+    th = round(short * 0.18)
     alert = is_alert(pid, v)
     fg = WHITE if alert else BLACK
     if alert:
@@ -173,7 +184,7 @@ def _focus(d, W, H, snap, cfg, screen, regen, text, lang):
     if portrait and sub and not regen:
         sh = round(H * 0.11) * len(sub)  # one row per value in portrait
     else:
-        sh = round(H * 0.25) if (regen or sub) else 0
+        sh = round(short * 0.25) if (regen or sub) else 0
     if regen:
         d.rectangle((0, H - sh, W - 1, H - 1), fill=BLACK)
         s = sh - 8
@@ -186,10 +197,9 @@ def _focus(d, W, H, snap, cfg, screen, regen, text, lang):
     elif sub and portrait:
         rows = len(sub)
         rh = sh / rows
-        s = round(rh * 0.62)
-        vf, uf = font(s + 2, True), font(round(s * 0.66), True)
-        for i, sp in enumerate(sub):  # one row per value: icon left, value+unit centred
-            t, u = fmt(sp, values.get(sp["name"]), units)
+        items = [(sp, *fmt(sp, values.get(sp["name"]), units)) for sp in sub]
+        s, vf, uf = _fit_sub_fonts(d, items, round(rh * 0.62), W - 8)
+        for i, (sp, t, u) in enumerate(items):  # one row per value: icon left, value+unit centred
             iw = s + 4 if sp.get("icon") else 0
             w = iw + d.textlength(t, font=vf) + d.textlength(u, font=uf)
             x = (W - w) / 2
@@ -202,10 +212,9 @@ def _focus(d, W, H, snap, cfg, screen, regen, text, lang):
         d.line((0, H - sh - 1, W, H - sh - 1), fill=BLACK, width=1)
     elif sub:
         cw = W / len(sub)
-        s = sh - 8
-        vf, uf = font(s + 2, True), font(round(s * 0.66), True)
-        for i, sp in enumerate(sub):  # icon + value as one group, centred in its cell
-            t, u = fmt(sp, values.get(sp["name"]), units)
+        items = [(sp, *fmt(sp, values.get(sp["name"]), units)) for sp in sub]
+        s, vf, uf = _fit_sub_fonts(d, items, sh - 8, cw - 4)
+        for i, (sp, t, u) in enumerate(items):  # icon + value as one group, centred in its cell
             iw = s + 4 if sp.get("icon") else 0
             w = iw + d.textlength(t, font=vf) + d.textlength(u, font=uf)
             x = i * cw + (cw - w) / 2
@@ -308,11 +317,11 @@ def _compact(d, box, pid, value, units, lang):
 def _tiles(d, W, H, snap, cfg, screen, regen, text, lang):
     pids = {p["name"]: p for p in cfg["pids"]}
     units, values = cfg.get("units", {}), snap["values"]
-    bar = round(H * (0.2 if regen else 0.15))
+    bar = round(min(W, H) * (0.2 if regen else 0.15))
     s = round(bar * 0.66)
     d.rectangle((0, 0, W - 1, bar - 1), fill=BLACK)
     if regen:
-        draw_icon(d, "flame", 4, 3, s, WHITE)
+        draw_icon(d, "flame", 4, round((bar - s) / 2), s, WHITE)
         msg = text["regen_bar"]
         d.text((s + 10, bar / 2), msg, font=fit(d, msg, W - s - 16, s, s), fill=WHITE, anchor="lm")
     else:
@@ -329,13 +338,14 @@ def _tiles(d, W, H, snap, cfg, screen, regen, text, lang):
             if need <= W - 6:
                 break
             s -= 1
-        draw_icon(d, "link", 3, 3, s, WHITE)
+        iy = round((bar - s) / 2)
+        draw_icon(d, "link", 3, iy, s, WHITE)
         d.text((s + 7, bar / 2), snap["status"], font=font(s), fill=WHITE, anchor="lm")
         if rt:
             tw = d.textlength(rt, font=font(s))
             d.text((W - 4, bar / 2), rt, font=font(s), fill=WHITE, anchor="rm")
             icon = "warn" if is_alert(pids[right], values.get(right)) else pids[right].get("icon", "")
-            draw_icon(d, icon, W - 8 - tw - s, 3, s, WHITE)
+            draw_icon(d, icon, W - 8 - tw - s, iy, s, WHITE)
 
     bottom_row = screen.get("bottom", [])
     if H > W:  # portrait: every cell gets a full-width row; columns cannot fit the narrow panel

@@ -25,7 +25,8 @@ def make_display(cfg: dict, backend: str):
         return EpdDisplay(d["epd_module"], d.get("full_refresh_every", 60), d.get("full_refresh_s", 600), d.get("rotate", 0))
     from .display import PngDisplay
 
-    return PngDisplay(d.get("png_path", "preview.png"), (d.get("width", 250), d.get("height", 122)))
+    return PngDisplay(d.get("png_path", "preview.png"), (d.get("width", 250), d.get("height", 122)),
+                      rotate=d.get("rotate", 0))
 
 
 def scan() -> int:

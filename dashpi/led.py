@@ -36,6 +36,7 @@ class Led:
         self.state = "off"  # symbolic state for status mode: off | solid | slow | fast
         self._applied: int | None = None
         self._trigger_freed = False
+        self._touched = False
         self._warned = False
 
     def _write(self, name: str, value: str) -> bool:
@@ -61,11 +62,20 @@ class Led:
         if self.dir and not self._trigger_freed:
             if self._write("trigger", "none"):
                 self._trigger_freed = True
+                self._touched = True
+                self._applied = None  # writing trigger resets hardware brightness
 
     def set_mode(self, mode: str) -> None:
+        if mode == self.mode:
+            return
         self.mode = mode
-        self._trigger_freed = False
-        if mode in ("off", "on") or (mode == "status" and self.dir):
+        if mode == "sd":
+            if self._touched and self.dir:
+                self._write("trigger", "mmc0")
+                self._touched = False
+                self._trigger_freed = False
+                self._applied = None
+        else:
             self._free_from_trigger()
 
     def tick(self, now: float) -> None:
@@ -86,8 +96,11 @@ class Led:
 
     def close(self) -> None:
         """Hand the LED back to the kernel on exit, so shutdown looks normal."""
-        if self.dir and self.mode != "sd":
+        if self.dir and self._touched:
             self._write("trigger", "mmc0")
+            self._touched = False
+            self._trigger_freed = False
+            self._applied = None
 
 
 def state_for(status: str, regen: bool) -> str:

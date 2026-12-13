@@ -46,7 +46,8 @@ class App:
     def __init__(self, cfg: dict, config_path: str, sim: bool, sim_at: float, display, web: bool):
         logs.ensure_ring()
         self.cfg, self.config_path, self.sim, self.display = cfg, config_path, sim, display
-        self.target: tuple[str, str, str] = ("", "", "")  # address, kind, name of the adapter in use
+        b = cfg["bluetooth"]
+        self.target: tuple[str, str, str] = (b.get("mac", ""), b.get("kind", ""), b.get("name", ""))  # address, kind, name of the adapter in use
         if sim:
             from .sim import Simulator
 
@@ -154,18 +155,24 @@ class App:
     def _apply(self, new: dict) -> None:
         bt_changed = new["bluetooth"] != self.cfg["bluetooth"]
         invert_changed = new["display"].get("invert", False) != self.cfg["display"].get("invert", False)
+        rotate_changed = new["display"].get("rotate", 0) != self.cfg["display"].get("rotate", 0)
         self.cfg = new
         self.poller.reconfigure(new["pids"])
         if self.sim:
             self.source.configure(new["pids"])
         self.display.rotate = new["display"].get("rotate", 0)
         self.led.set_mode(new.get("led", {}).get("mode", "status"))
-        if invert_changed:
-            self.last_screen = None  # force a full e-paper refresh when flipping polarity
+        if invert_changed or rotate_changed:
+            self.last_frame = None
+            self.last_screen = None  # force a full e-paper refresh when flipping polarity or rotation
         self.next_render = 0.0
-        if bt_changed and not self.sim:
-            self._drop("adapter changed from the phone", time.monotonic())
-            self.next_connect, self.backoff = 0.0, 2.0
+        if bt_changed:
+            b = new["bluetooth"]
+            self.target = (b.get("mac", ""), b.get("kind", ""), b.get("name", ""))
+            if not self.sim:
+                self._drop("adapter changed from the phone", time.monotonic())
+                self.last_error = ""
+                self.next_connect, self.backoff = 0.0, 2.0
 
     def _run_jobs(self) -> None:
         """Probe and adapter-search requests from the web thread, executed here so the adapter has one owner."""

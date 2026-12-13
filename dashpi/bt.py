@@ -476,7 +476,7 @@ def scan(seconds: float = 5.0, include_all: bool = False) -> list[Candidate]:
     for label, coro_fn in (("ble", _scan_ble), ("classic", _scan_classic)):
         try:
             for c in loop.run(coro_fn(seconds, include_all), seconds + 15):
-                if c.address not in by_addr or c.paired or c.named_obd:
+                if c.address not in by_addr or c.paired:
                     by_addr[c.address] = c
             ok = True
         except Exception as e:  # noqa: BLE001 - try the other transport even if one failed

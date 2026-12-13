@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -12,6 +13,7 @@ import urllib.request
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
@@ -354,6 +356,20 @@ class OnboardLed(unittest.TestCase):
         self.assertEqual(state_for("NO LINK", False), "off")
         self.assertEqual(state_for("ECU OFF", False), "off")
 
+    def test_switching_to_sd_restores_trigger_and_noop_set_mode(self):
+        led = Led(root=self.root)
+        led.set_mode("on")
+        led.tick(1.0)
+        self.assertEqual((self.d / "trigger").read_text(), "none")
+        self.assertEqual((self.d / "brightness").read_text(), "1")
+        # Calling set_mode("on") again must be a no-op (no trigger rewrite).
+        (self.d / "trigger").write_text("sentinel")
+        led.set_mode("on")
+        self.assertEqual((self.d / "trigger").read_text(), "sentinel")
+        # Switching back to sd restores mmc0 immediately.
+        led.set_mode("sd")
+        self.assertEqual((self.d / "trigger").read_text(), "mmc0")
+
 
 class Rotation(unittest.TestCase):
     def test_all_rotations_validate(self):
@@ -384,6 +400,97 @@ class Rotation(unittest.TestCase):
             validate(c)
         c["led"] = {"mode": "status"}
         validate(c)
+
+    def test_epd_display_rotation_all_four_angles(self):
+        from dashpi.display import EpdDisplay
+
+        def make_epd(pw, ph):
+            seen = []
+
+            class FakeEPD:
+                width, height = pw, ph
+
+                def init(self):
+                    pass
+
+                def Clear(self, _color=0xFF):
+                    pass
+
+                def getbuffer(self, img):
+                    imw, imh = img.size
+                    if (imw, imh) == (self.height, self.width):
+                        img = img.rotate(90, expand=True)
+                    img = img.convert("1")
+                    seen.append(img.copy())
+                    return b"\xff" * ((self.width // 8 + (1 if self.width % 8 else 0)) * self.height)
+
+                def displayPartBaseImage(self, _buf):
+                    pass
+
+                def displayPartial(self, _buf):
+                    pass
+
+                def sleep(self):
+                    pass
+
+            return FakeEPD, seen
+
+        for pw, ph in ((122, 250), (400, 300)):
+            epd_cls, seen = make_epd(pw, ph)
+            pkg = NS(__path__=[])
+            mod = NS(EPD=epd_cls)
+            with patch.dict(sys.modules, {"waveshare_epd": pkg, "waveshare_epd.fake_epd": mod}):
+                disp = EpdDisplay("fake_epd")
+                bboxes = set()
+                for deg in (0, 90, 180, 270):
+                    disp.rotate = deg
+                    expected = (min(pw, ph), max(pw, ph)) if deg in (90, 270) else (max(pw, ph), min(pw, ph))
+                    self.assertEqual(disp.size, expected)
+                    img = Image.new("1", disp.size, 255)
+                    ImageDraw.Draw(img).rectangle((0, 0, 18, 8), fill=0)  # distinct non-square top-left marker
+                    disp.show(img)
+                    got = seen[-1]
+                    self.assertEqual(got.size, (pw, ph))
+                    bboxes.add(ImageChops.invert(got).getbbox())
+                self.assertEqual(len(bboxes), 4, f"expected 4 distinct rotated orientations for {(pw, ph)}")
+
+    def test_apply_rotate_triggers_full_refresh_and_updates_size(self):
+        from dashpi.app import App
+
+        class SpyDisplay:
+            def __init__(self):
+                self.rotate = 0
+                self.calls = []
+
+            @property
+            def size(self):
+                return (122, 250) if self.rotate in (90, 270) else (250, 122)
+
+            def show(self, img, full=False):
+                self.calls.append((img.size, full))
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.json"
+            c = cfg()
+            p.write_text(json.dumps(c))
+            spy = SpyDisplay()
+            app = App(c, str(p), sim=True, sim_at=100, display=spy, web=False)
+            try:
+                app._draw(1.0)  # NO LINK initial frame
+                for idx, deg in enumerate((90, 270, 180, 0), start=2):
+                    c_next = copy.deepcopy(app.cfg)
+                    c_next["display"]["rotate"] = deg
+                    app._apply(c_next)
+                    app._draw(float(idx))
+                self.assertEqual(
+                    spy.calls,
+                    [((250, 122), True), ((122, 250), True), ((122, 250), True), ((250, 122), True), ((250, 122), True)],
+                )
+            finally:
+                app.source.close()
 
 
 class AppWithWeb(unittest.TestCase):

@@ -22,8 +22,13 @@ def epd_modules() -> list[str]:
 class PngDisplay:
     """Writes each frame to a PNG (scaled up so it is readable on a monitor)."""
 
-    def __init__(self, path: str, size: tuple[int, int], zoom: int = 3):
-        self.path, self.size, self.zoom, self.rotate = path, size, zoom, 0
+    def __init__(self, path: str, size: tuple[int, int], zoom: int = 3, rotate: int = 0):
+        self.path, self._base_size, self.zoom, self.rotate = path, size, zoom, rotate
+
+    @property
+    def size(self) -> tuple[int, int]:
+        w, h = self._base_size
+        return (min(w, h), max(w, h)) if self.rotate in (90, 270) else (max(w, h), min(w, h))
 
     def show(self, img: Image.Image, full: bool = False) -> None:
         img.resize((img.width * self.zoom, img.height * self.zoom), Image.NEAREST).save(self.path)
@@ -51,14 +56,20 @@ class EpdDisplay:
         self.count, self.last_full = 0, 0.0
         self._init()
         self.epd.Clear(0xFF)
-        # Drivers describe the panel in portrait; the layout is landscape by default.
-        # 90/270 swap the canvas into portrait, so the layout reflows before the image is rotated.
-        w, h = self.epd.width, self.epd.height
-        self.size = (min(w, h), max(w, h)) if rotate in (90, 270) else (max(w, h), min(w, h))
+        self._panel = (self.epd.width, self.epd.height)
         self.base = getattr(self.epd, "displayPartBaseImage", None) or getattr(self.epd, "display_Base", None)
         self.partial = self.base is not None and hasattr(self.epd, "displayPartial")
+        log.info("EpdDisplay %s ready: panel=%s size=%s rotate=%d partial=%s",
+                 module, self._panel, self.size, self.rotate, self.partial)
         if not self.partial:
             log.warning("%s has no partial refresh; every update is a full (slow, flashing) refresh", module)
+
+    @property
+    def size(self) -> tuple[int, int]:
+        # Drivers describe the panel in portrait; the layout is landscape by default.
+        # 90/270 swap the canvas into portrait, so the layout reflows before the image is rotated.
+        w, h = self._panel
+        return (min(w, h), max(w, h)) if self.rotate in (90, 270) else (max(w, h), min(w, h))
 
     def _init(self) -> None:
         try:
@@ -67,8 +78,11 @@ class EpdDisplay:
             self.epd.init(self.epd.FULL_UPDATE)
 
     def show(self, img: Image.Image, full: bool = False) -> None:
-        if self.rotate:
-            img = img.rotate(self.rotate, expand=True)
+        # Drivers accept native (epd.width, epd.height) unmodified, and auto-rotate +90 if swapped.
+        # Rotate explicitly to native dims so 0/90/180/270 step cleanly by 90 deg with zero double-rotation.
+        rot = (self.rotate + (90 if self.epd.width < self.epd.height else 0)) % 360
+        if rot:
+            img = img.rotate(rot, expand=True)
         buf = self.epd.getbuffer(img)
         now = time.monotonic()
         if not self.partial:
