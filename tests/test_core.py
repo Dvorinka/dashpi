@@ -859,6 +859,28 @@ class VirtualSensor(unittest.TestCase):
             self.assertTrue(name.startswith("stat_"))
 
 
+class ConfigFallback(unittest.TestCase):
+    """FAT32 power cuts truncate dashpi.json; load must fall back, never raise."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.path = self.tmp / "dashpi.json"
+
+    def test_zero_byte_falls_back_to_bak(self):
+        good = json.loads(CONFIG.read_text())
+        bak = self.tmp / "dashpi.json.bak"
+        bak.write_text(json.dumps(good))
+        self.path.write_bytes(b"")  # truncated by a power cut
+        c = load_config(str(self.path))
+        self.assertEqual(c["display"]["language"], good["display"]["language"])
+
+    def test_both_broken_boot_package_defaults(self):
+        self.path.write_bytes(b"")
+        (self.tmp / "dashpi.json.bak").write_text("{nope")
+        c = load_config(str(self.path))  # must not raise
+        self.assertEqual(c["bluetooth"]["mac"], "")  # package defaults ship no adapter
+
+
 class LanguageTests(unittest.TestCase):
     def test_default_language_is_english(self):
         c = cfg()

@@ -109,7 +109,8 @@ class Poller:
             if v is None:
                 self.misses[name] += 1
                 if self.misses[name] == MISSES_BEFORE_NODATA:
-                    log.warning("%s (%s) not answering, retrying every %.0fs", name, p["cmd"], NODATA_RETRY_S)
+                    why = getattr(self.source, "last_raw", "") or "empty reply"
+                    log.warning("%s (%s) not answering (%s), retrying every %.0fs", name, p["cmd"], why, NODATA_RETRY_S)
                 if self.misses[name] >= MISSES_BEFORE_NODATA:
                     self.next_due[name] = now + NODATA_RETRY_S
                 continue

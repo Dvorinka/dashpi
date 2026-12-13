@@ -1,8 +1,10 @@
 """Config load, validation and atomic save. The web app writes through validate(), so it is the trust boundary."""
 
 import json
+import logging
 import os
 import re
+import tempfile
 from pathlib import Path
 
 from .icons import ICONS
@@ -12,6 +14,8 @@ from .icons import ICONS
 READ_CMD = re.compile(r"0[19][0-9A-F]{2}|22[0-9A-F]{4}")
 PID_AT = {"ATRV"}
 PROBE_AT = {"ATRV", "ATI", "ATDP"}
+log = logging.getLogger("dashpi.config")
+
 HEADER = re.compile(r"[0-7][0-9A-F]{2}")  # 11-bit CAN ID
 NAME = re.compile(r"[a-z0-9_]{1,24}")
 MAC = re.compile(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}")
@@ -19,20 +23,63 @@ LANGUAGES = ("en", "cs")
 MAX_SCREENS = 8
 
 
+def _parse(path: Path) -> dict:
+    return validate(json.loads(path.read_text(encoding="utf-8")))
+
+
 def load_config(path: str) -> dict:
-    return validate(json.loads(Path(path).read_text(encoding="utf-8")))
+    """Load config with fallbacks; never raises for a broken file.
+
+    The boot partition is FAT32 and the Pi loses power without warning: a truncated or corrupt
+    dashpi.json must not crash-loop the service. Fall back to the .bak copy, then to the
+    package defaults, logging loudly either way so the cause is visible in the diagnostics.
+    """
+    p = Path(path)
+    for candidate, label in ((p, "config"), (p.with_name(p.name + ".bak"), "backup config")):
+        try:
+            return _parse(candidate)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            log.warning("%s %s is broken (%s: %s); trying fallback", label, candidate, type(e).__name__, e)
+    default = Path(__file__).with_name("default-config.json")
+    log.error("config and backup both unreadable; booting package defaults from %s", default)
+    return _parse(default)
 
 
 def save_config(path: str, cfg: dict) -> None:
-    """Write-then-rename so a power cut mid-save leaves the old file intact."""
+    """Atomic save with backup copy and directory fsync.
+
+    Write-then-rename alone is not enough on FAT32: the directory entries need their own fsync,
+    concurrent saves need unique temp names, and even then a power cut can lose the file, so a
+    .bak copy is maintained for load_config's fallback.
+    """
     p = Path(path)
-    tmp = p.with_name(p.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, p)
+    data = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=p.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+        try:  # backup copy for the corruption fallback; best-effort since the primary is already safe
+            bak = p.with_name(p.name + ".bak")
+            bak.write_text(data, encoding="utf-8")
+            with os.fdopen(os.open(bak, os.O_RDONLY)) as bf:
+                os.fsync(bf.fileno())
+        except OSError:
+            pass
+        dirfd = os.open(p.parent, os.O_RDONLY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def valid_cmd(cmd: str, at_allowed: set[str]) -> bool:

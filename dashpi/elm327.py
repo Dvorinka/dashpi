@@ -71,6 +71,8 @@ def parse_supported(base: int, payload: bytes) -> set[int]:
 
 
 class Elm327:
+    last_raw = ""
+    last_cmd = ""
     def __init__(self, link_factory, timeout: float = 3.0, protocol: str = "6"):
         """link_factory() returns an unopened link; called on every (re)connect."""
         self.link_factory, self.timeout, self.protocol = link_factory, timeout, protocol
@@ -116,6 +118,7 @@ class Elm327:
         """AT commands return the raw text. OBD/UDS commands return the parsed payload or None."""
         if cmd.upper().startswith("AT"):
             return self._cmd(cmd)
+        self.last_cmd = cmd
         self._set_header(header)
         if self._single_reply and header.upper() != "7DF":
             reply = self._cmd(cmd + "1", timeout)
@@ -148,4 +151,5 @@ class Elm327:
         log.debug("ELM TX: %s", cmd)
         reply = self.link.transact(cmd, timeout or self.timeout).replace("\x00", "")
         log.debug("ELM RX (%s): %r", cmd, reply.strip())
+        self.last_raw = reply.strip().replace("\r", " ")[:80]
         return reply
