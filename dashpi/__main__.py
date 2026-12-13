@@ -103,7 +103,6 @@ def main() -> int:
     log.info(
         "=== dashpi boot pid=%d cmd=%s config=%s log_file=%s bt=(mac=%r kind=%r ch=%r timeout=%.1fs) %s ===",
         os.getpid(),
-        os.getpid(),
         a.cmd,
         a.config,
         log_file,
