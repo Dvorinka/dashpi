@@ -93,8 +93,8 @@ applies without a restart.
   every sensor with its icon and health (Not in this car, No data, Stale). A stale sensor keeps
   its last reading, dimmed.
 - **Screens:** add, edit, reorder and delete screens. Set rotation, the regen screen, regen
-  detection, language (also switchable from the header), units, orientation, onboard LED and
-  refresh rate.
+  detection, language (also switchable from the header), units, e-paper mode (white or dark
+  inverted), phone app theme (Auto / Light / Dark), orientation, onboard LED and refresh rate.
 - **Sensors:** turn sensors on or off, edit them, or add more from the built-in library. Each
   library group shows how many more sensors it has. You can also add a custom request.
 - **Car:** the connected adapter (name, MAC, Classic or BLE, ELM version), **Search for
@@ -162,7 +162,7 @@ Entries marked **Unverified** are community reports for EA288/EDC17. Check them 
 pip install Pillow
 python -m dashpi run --sim --display png            # phone app on http://localhost:8080, frame in preview.png
 python -m dashpi run --sim --sim-at 250 --display png --once   # one frame mid-regen
-python -m unittest                                 # 57 tests, includes the HTTP API, SSE, the scanner, the LED and i18n
+python -m unittest                                 # 58 tests, includes the HTTP API, SSE, the scanner, the LED and i18n
 ```
 
 The simulator runs a 300 s loop: soot climbs from 6 to 18 g, then a 60 s regen burns it off.

@@ -765,6 +765,29 @@ class InvertModeTests(unittest.TestCase):
             finally:
                 app.source.close()
 
+    def test_offline_centered_without_last_and_in_portrait(self):
+        c = cfg()
+        for lang in ("en", "cs"):
+            c["display"]["language"] = lang
+            snap = {"status": "NO LINK", "values": {}, "last": {}}
+            for size, tol_x, tol_y in (((250, 122), 10, 8), ((122, 250), 8, 10)):
+                img = render(snap, c, size, 0)
+                bbox = ImageChops.invert(img).getbbox()
+                self.assertIsNotNone(bbox)
+                x0, y0, x1, y1 = bbox
+                self.assertGreater(x0, 0)
+                self.assertGreater(y0, 0)
+                self.assertLess(x1, size[0])
+                self.assertLess(y1, size[1])
+                self.assertLessEqual(abs((x0 + x1) / 2 - size[0] / 2), tol_x, (lang, size, bbox))
+                self.assertLessEqual(abs((y0 + y1) / 2 - size[1] / 2), tol_y, (lang, size, bbox))
+
+        # With last values in portrait and landscape, renders without clipping.
+        vals = {"soot_calc": 12.84, "dpf_temp": 236}
+        for size in ((250, 122), (122, 250)):
+            img = render({"status": "ECU OFF", "values": {}, "last": vals}, c, size, 0)
+            self.assertEqual((img.size, img.mode), (size, "1"))
+
 
 if __name__ == "__main__":
     unittest.main()

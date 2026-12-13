@@ -14,11 +14,16 @@
   --ok: #15803d; --ok-bg: #dcfce7; --bad: #b91c1c; --bad-bg: #fee2e2; --field: #f0f0ec; --radius: 14px;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #121314; --card: #1c1d1f; --line: #2c2d30; --text: #ececea; --muted: #9a9b9e;
     --accent: #ececea; --on-accent: #121314; --warn: #f59e0b; --warn-bg: #3a2a0c;
     --ok: #4ade80; --ok-bg: #12301d; --bad: #f87171; --bad-bg: #3b1515; --field: #26272a;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #121314; --card: #1c1d1f; --line: #2c2d30; --text: #ececea; --muted: #9a9b9e;
+  --accent: #ececea; --on-accent: #121314; --warn: #f59e0b; --warn-bg: #3a2a0c;
+  --ok: #4ade80; --ok-bg: #12301d; --bad: #f87171; --bad-bg: #3b1515; --field: #26272a;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -348,6 +353,10 @@ const I18N = {
     "mode_light": "White",
     "mode_dark": "Dark (inverted)",
     "display_mode_note": "Dark mode inverts the panel to white text on a black background for night driving.",
+    "app_theme": "Phone app theme",
+    "theme_auto": "Auto",
+    "theme_light": "Light",
+    "theme_dark": "Dark",
     "orientation": "Orientation (how the panel is mounted)",
     "orientation_note": "90° and 270° are for a vertically mounted panel: the layout reflows into portrait.",
     "onboard_led": "Onboard LED",
@@ -507,6 +516,10 @@ const I18N = {
     "mode_light": "Světlý",
     "mode_dark": "Tmavý (invertovaný)",
     "display_mode_note": "Tmavý režim invertuje panel na bílý text na černém pozadí pro noční jízdu.",
+    "app_theme": "Vzhled aplikace",
+    "theme_auto": "Auto",
+    "theme_light": "Světlý",
+    "theme_dark": "Tmavý",
     "orientation": "Orientace (jak je displej namontován)",
     "orientation_note": "90° a 270° jsou pro svislou montáž: rozložení se přeskupí na výšku.",
     "onboard_led": "LED na desce",
@@ -875,6 +888,8 @@ function renderScreens() {
     h("label", { class: "f" }, t("display_mode")),
     seg([[false, t("mode_light")], [true, t("mode_dark")]], Boolean(d.invert), (v) => { d.invert = v; changed(renderAll); }),
     h("p", { class: "note" }, t("display_mode_note")),
+    h("label", { class: "f" }, t("app_theme")),
+    seg([["auto", t("theme_auto")], ["light", t("theme_light")], ["dark", t("theme_dark")]], getAppTheme(), setAppTheme),
     h("label", { class: "f" }, t("orientation")),
     seg([[0, "0°"], [90, "90°"], [180, "180°"], [270, "270°"]], d.rotate || 0, (v) => { d.rotate = v; changed(renderAll); }),
     h("p", { class: "note" }, t("orientation_note")),
@@ -1177,7 +1192,29 @@ $("s-cancel").addEventListener("click", async () => {
   catch (e) { toast(e.message, true); }
 });
 
+// ---------- phone app theme ----------
+const THEME_KEY = "dashpi.theme";
+function getAppTheme() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === "light" || v === "dark" ? v : "auto";
+  } catch { return "auto"; }
+}
+function applyAppTheme(mode) {
+  if (mode === "light" || mode === "dark") document.documentElement.dataset.theme = mode;
+  else delete document.documentElement.dataset.theme;
+}
+function setAppTheme(mode) {
+  try {
+    if (mode === "light" || mode === "dark") localStorage.setItem(THEME_KEY, mode);
+    else localStorage.removeItem(THEME_KEY);
+  } catch {}
+  applyAppTheme(mode);
+  renderScreens();
+}
+
 // ---------- boot ----------
+applyAppTheme(getAppTheme());
 tabFromHash();
 applyStaticI18n();
 renderProbeChips();

@@ -367,12 +367,6 @@ def _tiles(d, W, H, snap, cfg, screen, regen, text, lang):
 
 def _offline(d, W, H, snap, cfg, text, lang):
     icon, title, sub = text[snap["status"]]
-    s = round(H * 0.4)
-    draw_icon(d, icon, round(W * 0.05), round(H * 0.12), s, BLACK)
-    tx = round(W * 0.05) + s + round(W * 0.05)
-    d.text((tx, H * 0.3), title, font=fit(d, title, W - tx - 4, H * 0.22, round(H * 0.24)), fill=BLACK, anchor="ls")
-    d.text((tx, H * 0.48), sub, font=fit(d, sub, W - tx - 4, H * 0.1, round(H * 0.1)), fill=BLACK, anchor="ls")
-    # Last known DPF values, so a glance still tells you where the filter was.
     pids = {p["name"]: p for p in cfg["pids"]}
     first = cfg["screens"][0]
     names = [first["pid"]] if first["type"] == "focus" else first["main"][:2]
@@ -384,10 +378,54 @@ def _offline(d, W, H, snap, cfg, text, lang):
         if name in pids and v is not None:
             t, u = fmt(pids[name], v, cfg.get("units", {}))
             parts.append(f"{sensor_label(pids[name], lang)} {t}{u}")
+
+    # Last known DPF values occupy the bottom third; without them, centre across the whole panel.
+    top_h = round(H * 0.66) if parts else H
+    if W >= H:
+        pad, gap = max(6, round(W * 0.04)), max(6, round(W * 0.035))
+        s = min(round(top_h * 0.54), round(W * 0.21))
+        max_tw = W - 2 * pad - s - gap
+        tf = fit(d, title, max_tw, top_h * 0.32, round(min(H * 0.24, top_h * 0.36)))
+        sf = fit(d, sub, max_tw, top_h * 0.16, round(min(H * 0.11, top_h * 0.18)))
+        tl, tt, tr, tb = d.textbbox((0, 0), title, font=tf, anchor="lt")
+        sl, st, sr, sb = d.textbbox((0, 0), sub, font=sf, anchor="lt")
+        tw, th = tr - tl, tb - tt
+        sw, sh = sr - sl, sb - st
+        line_gap = max(4, round(top_h * 0.06))
+        total_w = s + gap + max(tw, sw)
+        x0 = max(pad, round((W - total_w) / 2))
+        tx = x0 + s + gap
+        iy = round((top_h - s) / 2)
+        ty = round((top_h - (th + line_gap + sh)) / 2)
+        draw_icon(d, icon, x0, iy, s, BLACK)
+        d.text((tx - tl, ty - tt), title, font=tf, fill=BLACK, anchor="lt")
+        d.text((tx - sl, ty + th + line_gap - st), sub, font=sf, fill=BLACK, anchor="lt")
+    else:
+        pad = max(6, round(W * 0.06))
+        s = min(round(W * 0.42), round(top_h * 0.28))
+        tf = fit(d, title, W - 2 * pad, top_h * 0.15, round(W * 0.2))
+        sf = fit(d, sub, W - 2 * pad, top_h * 0.1, round(W * 0.11))
+        _, tt, _, tb = d.textbbox((0, 0), title, font=tf, anchor="mt")
+        _, st, _, sb = d.textbbox((0, 0), sub, font=sf, anchor="mt")
+        th, sh = tb - tt, sb - st
+        g1, g2 = max(8, round(top_h * 0.06)), max(4, round(top_h * 0.03))
+        y0 = round((top_h - (s + g1 + th + g2 + sh)) / 2)
+        draw_icon(d, icon, round((W - s) / 2), y0, s, BLACK)
+        d.text((W / 2, y0 + s + g1 - tt), title, font=tf, fill=BLACK, anchor="mt")
+        d.text((W / 2, y0 + s + g1 + th + g2 - st), sub, font=sf, fill=BLACK, anchor="mt")
+
     if parts:
-        d.line((0, H * 0.66, W, H * 0.66), fill=BLACK, width=2)
-        line = text["last"] + " " + "   ".join(parts)
-        d.text((W / 2, H * 0.83), line, font=fit(d, line, W - 12, H * 0.16, round(H * 0.16)), fill=BLACK, anchor="mm")
+        d.line((0, top_h, W, top_h), fill=BLACK, width=2)
+        if W >= H:
+            line = text["last"] + " " + "   ".join(parts)
+            d.text((W / 2, (top_h + H) / 2), line, font=fit(d, line, W - 12, (H - top_h) * 0.48, round(H * 0.16)),
+                   fill=BLACK, anchor="mm")
+        else:
+            lines = [text["last"], *parts]
+            row_h = (H - top_h - 6) / len(lines)
+            for i, line in enumerate(lines):
+                f = fit(d, line, W - 12, row_h * 0.72, round(row_h * 0.72))
+                d.text((W / 2, top_h + 3 + (i + 0.5) * row_h), line, font=f, fill=BLACK, anchor="mm")
 
 
 def render(snap: dict, cfg: dict, size: tuple[int, int], screen: int = 0, regen: bool | None = None) -> Image.Image:
