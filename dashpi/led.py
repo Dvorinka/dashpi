@@ -15,7 +15,6 @@ rule from the README) - the LED is a nicety, never a reason to crash.
 """
 
 import logging
-import os
 from pathlib import Path
 
 log = logging.getLogger(__name__)
