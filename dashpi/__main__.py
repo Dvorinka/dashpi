@@ -101,7 +101,7 @@ def main() -> int:
     cfg = load_config(a.config)
     b = cfg["bluetooth"]
     log.info(
-        "=== dashpi boot pid=%d cmd=%s config=%s log_file=%s bt=(mac=%r kind=%r ch=%r timeout=%.1fs) %s ===",
+        "=== dashpi boot pid=%d cmd=%s config=%s log_file=%s bt=(mac=%r kind=%r ch=%r timeout=%.1fs) ===",
         os.getpid(),
         a.cmd,
         a.config,
@@ -110,7 +110,6 @@ def main() -> int:
         b.get("kind", ""),
         b.get("channel"),
         b.get("timeout_s", 3.0),
-        bt.env_summary(),
     )
     if a.cmd == "probe":
         return probe(cfg, a.header.upper(), a.requests)

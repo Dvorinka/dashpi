@@ -120,7 +120,7 @@ class Elm327:
             return self._cmd(cmd)
         self.last_cmd = cmd
         self._set_header(header)
-        if self._single_reply and header.upper() != "7DF":
+        if self._single_reply and header.upper() != "7DF" and cmd.upper().startswith("01"):
             reply = self._cmd(cmd + "1", timeout)
             if "?" not in reply.replace(">", " ").split():
                 return parse_response(cmd, reply)
@@ -151,5 +151,5 @@ class Elm327:
         log.debug("ELM TX: %s", cmd)
         reply = self.link.transact(cmd, timeout or self.timeout).replace("\x00", "")
         log.debug("ELM RX (%s): %r", cmd, reply.strip())
-        self.last_raw = reply.strip().replace("\r", " ")[:80]
+        self.last_raw = " ".join(reply.replace(">", " ").split())[:80]
         return reply

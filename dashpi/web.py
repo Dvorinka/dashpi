@@ -35,10 +35,14 @@ EDITABLE_DISPLAY = ("rotate", "invert", "refresh_s", "language", "screen", "cycl
 class Shared:
     def __init__(self, cfg: dict, config_path: str, sim: bool):
         self.cond = threading.Condition()
+        self.wake = threading.Event()
         self.cfg, self.config_path, self.sim = cfg, config_path, sim
         self.pending: dict | None = None
         self.state_json = json.dumps({"status": "WAIT", "items": [], "v": 0})
         self.frame, self.version, self.viewers = b"", 0, 0
+        self._frame_img = None
+        self._frame_raw: bytes | None = None
+        self._frame_png: bytes | None = None
         self.jobs: queue.Queue = queue.Queue()
 
     # --- web thread side ---
@@ -51,6 +55,7 @@ class Shared:
         save_config(self.config_path, new)
         with self.cond:
             self.cfg = self.pending = new
+        self.wake.set()
         return new
 
     def update_config(self, body: dict) -> dict:
@@ -72,9 +77,25 @@ class Shared:
     def submit(self, job: dict, timeout: float) -> dict:
         job.update(done=threading.Event(), result=None)
         self.jobs.put(job)
+        self.wake.set()
         if not job["done"].wait(timeout):
             return {"error": "timed out waiting for the adapter"}
         return job["result"]
+
+    def frame_png(self) -> bytes:
+        with self.cond:
+            if self._frame_png is not None:
+                return self._frame_png
+            img, ver = self._frame_img, self.version
+        if img is None:
+            return b""
+        buf = io.BytesIO()
+        img.convert("L").resize((img.width * 2, img.height * 2)).save(buf, "PNG")
+        png = buf.getvalue()
+        with self.cond:
+            if self.version == ver:
+                self._frame_png = self.frame = png
+        return png
 
     # --- main loop side ---
     def set_config(self, cfg: dict) -> None:
@@ -95,9 +116,10 @@ class Shared:
                 return out
 
     def publish(self, snap: dict, frame, cfg: dict, screen: int, regen: bool, adapter: dict,
-                scan: dict | None = None, adapter_scan: dict | None = None) -> None:
+                scan: dict | None = None, adapter_scan: dict | None = None, raw: bytes | None = None) -> None:
         units = cfg.get("units", {})
         lang = cfg.get("display", {}).get("language", "en")
+        errors = snap.get("errors", {})
         items = []
         for p in cfg["pids"]:
             if not p.get("enabled", True):
@@ -106,18 +128,24 @@ class Shared:
             health = snap["health"].get(p["name"], "waiting")
             old = v is None and health == "stale"  # phone keeps the last reading, dimmed
             text, unit = fmt(p, snap["last"].get(p["name"]) if old else v, units)
-            items.append({"name": p["name"], "label": sensor_label(p, lang), "icon": p.get("icon", ""),
-                          "text": text, "unit": unit, "alert": is_alert(p, v), "verify": p.get("verify", False),
-                          "health": health, "old": old})
-        buf = io.BytesIO()
-        frame.convert("L").resize((frame.width * 2, frame.height * 2)).save(buf, "PNG")
-        png = buf.getvalue()
+            item = {"name": p["name"], "label": sensor_label(p, lang), "icon": p.get("icon", ""),
+                    "text": text, "unit": unit, "alert": is_alert(p, v), "verify": p.get("verify", False),
+                    "health": health, "old": old}
+            if health == "nodata" and (err := errors.get(p["name"])):
+                item["error"] = err
+            items.append(item)
+        if raw is None:
+            raw = frame.tobytes()
         state = {"status": snap["status"], "regen": regen, "screen": screen, "items": items,
                  "adapter": adapter, "supported": snap["supported"], "sim": self.sim, "scan": scan,
                  "adapter_scan": adapter_scan}
         with self.cond:
-            if png != self.frame:
-                self.frame, self.version = png, self.version + 1
+            if raw != self._frame_raw:
+                self._frame_raw = raw
+                self._frame_img = frame
+                self._frame_png = None
+                self.frame = b""
+                self.version += 1
             state["v"] = self.version
             new = json.dumps(state, ensure_ascii=False)
             if new != self.state_json:
@@ -209,8 +237,7 @@ def make_handler(shared: Shared):
                 disp = 'attachment; filename="dashpi-diagnostics.txt"' if qs.get("download") == ["1"] else None
                 self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8", disposition=disp)
             elif path == "/frame.png":
-                with shared.cond:
-                    frame = shared.frame
+                frame = shared.frame_png()
                 if frame:
                     self._send(200, frame, "image/png")
                 else:

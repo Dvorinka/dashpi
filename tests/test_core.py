@@ -1057,5 +1057,272 @@ class InvertModeTests(unittest.TestCase):
             self.assertEqual((img.size, img.mode), (size, "1"))
 
 
+class OptimizationTests(unittest.TestCase):
+    def test_mode22_and_mode09_skip_single_reply_suffix(self):
+        class EchoLink(FakeLink):
+            def transact(self, cmd, timeout):
+                self.sent.append(cmd)
+                if cmd == "ATZ":
+                    return "\r\rELM327 v2.3\r>"
+                if cmd.startswith("AT"):
+                    return "OK\r>"
+                if cmd == "010C1":
+                    return "410C1AF8\r>"
+                if cmd == "22114F":
+                    return "62114F0420\r>"
+                if cmd == "0902":
+                    return "49020154\r>"
+                return "?\r>"
+
+        link = EchoLink()
+        elm = Elm327(lambda: link)
+        elm.connect()
+        self.assertEqual(elm.query("7E0", "010C"), bytes([0x1A, 0xF8]))
+        self.assertEqual(elm.query("7E0", "22114F"), bytes([0x04, 0x20]))
+        self.assertEqual(elm.query("7E0", "0902"), bytes([0x01, 0x54]))
+        self.assertIn("010C1", link.sent)
+        self.assertNotIn("22114F1", link.sent)
+        self.assertNotIn("09021", link.sent)
+
+    def test_open_link_classic_tries_rfcomm_before_pair_and_caches(self):
+        from dashpi import bt
+
+        bt._paired_ok.clear()
+        calls = []
+
+        class OkRfcomm:
+            kind = "classic"
+            channel = 1
+
+            def __init__(self, addr, ch):
+                self.addr = addr
+
+            def open(self):
+                calls.append("open")
+
+        with patch.object(bt, "RfcommLink", OkRfcomm), patch.object(
+            bt, "pair", side_effect=AssertionError("pair must not be called when RFCOMM connects directly")
+        ):
+            link = bt.open_link("10:21:3E:4F:F6:07", "classic")
+            self.assertIsInstance(link, OkRfcomm)
+            self.assertIn("10:21:3E:4F:F6:07", bt._paired_ok)
+            self.assertEqual(calls, ["open"])
+
+        # Subsequent reconnect after transient fail skips pair() because address is cached in _paired_ok
+        class FailRfcomm:
+            kind = "classic"
+
+            def __init__(self, addr, ch):
+                pass
+
+            def open(self):
+                calls.append("fail_open")
+                raise LinkError("Host is down")
+
+        with patch.object(bt, "RfcommLink", FailRfcomm), patch.object(bt, "_has_dbus", return_value=True), patch.object(
+            bt, "pair", side_effect=AssertionError("cached paired MAC must skip pair()")
+        ):
+            with self.assertRaises(LinkError):
+                bt.open_link("10:21:3E:4F:F6:07", "classic")
+
+        # Uncached MAC falls back to pair() once and retries RFCOMM
+        bt._paired_ok.clear()
+        attempts = [0]
+
+        class PairThenOkRfcomm:
+            kind = "classic"
+
+            def __init__(self, addr, ch):
+                pass
+
+            def open(self):
+                attempts[0] += 1
+                calls.append(f"open#{attempts[0]}")
+                if attempts[0] == 1:
+                    raise LinkError("not paired")
+
+        with patch.object(bt, "RfcommLink", PairThenOkRfcomm), patch.object(bt, "_has_dbus", return_value=True), patch.object(
+            bt, "pair", side_effect=lambda addr: calls.append(f"pair:{addr}")
+        ):
+            bt.open_link("AA:BB:CC:DD:EE:FF", "classic")
+            self.assertEqual(calls[-3:], ["open#1", "pair:AA:BB:CC:DD:EE:FF", "open#2"])
+
+    def test_epd_display_skips_clear_and_double_init_and_fast_driver(self):
+        from dashpi.display import EpdDisplay, _FastEpd2in13V4
+
+        ops = []
+
+        class SpyEpd:
+            width, height = 122, 250
+
+            def init(self):
+                ops.append("init")
+
+            def Clear(self, _color=0xFF):
+                ops.append("Clear")
+
+            def getbuffer(self, img):
+                return bytearray(img.tobytes("raw"))
+
+            def displayPartBaseImage(self, _buf):
+                ops.append("base")
+
+            def displayPartial(self, _buf):
+                ops.append("part")
+
+            def sleep(self):
+                ops.append("sleep")
+
+        pkg = NS(__path__=[])
+        mod = NS(EPD=SpyEpd)
+        with patch.dict(sys.modules, {"waveshare_epd": pkg, "waveshare_epd.epd2in13_V4": mod}):
+            disp = EpdDisplay("epd2in13_V4", full_every=3)
+            img = Image.new("1", (250, 122), 255)
+            disp.show(img)
+            disp.show(img)
+            disp.show(img)
+            disp.show(img)  # count==3 triggers full refresh -> must re-init now
+            self.assertNotIn("Clear", ops)
+            self.assertEqual(ops, ["init", "base", "part", "part", "init", "base"])
+
+        # _FastEpd2in13V4 with mocked spidev and lgpio
+        gpio_writes = []
+        spi_calls = []
+
+        class FakeSpi:
+            def open(self, bus, dev):
+                spi_calls.append(("open", bus, dev))
+
+            def writebytes(self, data):
+                spi_calls.append(("cmd_or_data", list(data)))
+
+            def writebytes2(self, data):
+                spi_calls.append(("bulk", len(data)))
+
+            def close(self):
+                spi_calls.append(("close",))
+
+        fake_lgpio = NS(
+            SET_PULL_NONE=0,
+            gpiochip_open=lambda idx: 7,
+            gpiochip_close=lambda h: gpio_writes.append(("chip_close", h)),
+            gpio_claim_output=lambda h, pin, lvl: gpio_writes.append(("out", pin, lvl)),
+            gpio_claim_input=lambda h, pin, flags=0: gpio_writes.append(("in", pin)),
+            gpio_write=lambda h, pin, val: gpio_writes.append(("w", pin, val)),
+            gpio_read=lambda h, pin: 0,
+        )
+        fake_spidev = NS(SpiDev=FakeSpi)
+        fast = _FastEpd2in13V4(fake_spidev, fake_lgpio)
+        fast.init()
+        buf = fast.getbuffer(Image.new("1", (250, 122), 255))
+        self.assertEqual(len(buf), (128 // 8) * 250)
+        fast.displayPartBaseImage(buf)
+        fast.displayPartial(buf)
+        fast.sleep()
+        self.assertIn(("open", 0, 0), spi_calls)
+        self.assertIn(("bulk", len(buf)), spi_calls)
+        self.assertIn(("close",), spi_calls)
+        self.assertIn(("chip_close", 7), gpio_writes)
+
+    def test_fit_binary_search_matches_linear(self):
+        from dashpi.render import fit, font
+
+        d = ImageDraw.Draw(Image.new("1", (250, 250), 255))
+
+        def linear_fit(text, max_w, max_h, start, mono):
+            for size in range(max(6, int(start)), 5, -1):
+                f = font(size, mono)
+                left, top, right, _ = d.textbbox((0, 0), text, font=f, anchor="ls")
+                if right - left <= max_w and -top <= max_h:
+                    return size
+            return 6
+
+        for mono in (False, True):
+            for s in ("15.24", "DPF SOOT LOAD", "PROBÍHÁ REGENERACE", "100%", "--"):
+                for mw, mh, st in ((40, 20, 48), (180, 60, 90), (80, 15, 30), (15, 10, 20)):
+                    self.assertEqual(fit(d, s, mw, mh, st, mono).size, linear_fit(s, mw, mh, st, mono), (s, mw, mh, mono))
+
+    def test_poller_focus_first_ecu_offline_bail_and_error_reason(self):
+        c = cfg()
+        c["pids"] = [
+            {"name": "bg_cool", "cmd": "0105", "interval_s": 5, "offset": -40},
+            {"name": "soot_calc", "cmd": "22114F", "interval_s": 3, "length": 2, "scale": 0.01},
+            {"name": "battery", "cmd": "ATRV", "interval_s": 5},
+        ]
+        asked = []
+
+        class ScriptedSource:
+            last_raw = "NO DATA"
+
+            def query(self, _header, cmd):
+                asked.append(cmd)
+                if cmd == "0100":
+                    return bytes([0x88, 0x00, 0x00, 0x00])  # supports PID 01 (0101) and PID 05 (0105)
+                if cmd == "22114F":
+                    self.last_raw = "7F2231"
+                    return None
+                if cmd == "0105":
+                    return bytes([130])
+                if cmd == "ATRV":
+                    return "12.8V\r>"
+                return None
+
+        poller = Poller(ScriptedSource(), c["pids"], "7E0")
+        poller.focus = {"soot_calc", "battery"}
+        poller.all_fast = True
+        poller.tick(1.0)
+        self.assertEqual(asked, ["0100", "22114F", "ATRV", "0105"])
+        self.assertEqual(poller.errors["soot_calc"], "7F2231")
+
+        # EcuOffline skips remaining non-AT OBD PIDs in the same tick while keeping ATRV
+        asked.clear()
+
+        class OfflineSource:
+            last_raw = "CAN ERROR"
+
+            def query(self, _header, cmd):
+                asked.append(cmd)
+                if cmd == "ATRV":
+                    return "12.4V\r>"
+                raise EcuOffline("CAN ERROR")
+
+        p2 = Poller(OfflineSource(), c["pids"], "7E0")
+        p2.focus = {"soot_calc", "battery"}
+        p2.tick(1.0)
+        self.assertEqual(asked, ["0100", "ATRV"])
+        self.assertIs(p2.ecu_ok, False)
+        self.assertAlmostEqual(p2.values["battery"][0], 12.4)
+
+    def test_shared_lazy_png_and_nodata_error(self):
+        from dashpi.web import Shared
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c = cfg()
+            s = Shared(c, str(Path(tmp) / "c.json"), sim=True)
+            img1 = Image.new("1", (250, 122), 255)
+            snap = {
+                "status": "LIVE",
+                "values": {p["name"]: None for p in c["pids"]},
+                "last": {},
+                "health": {p["name"]: ("nodata" if p["name"] == "soot_calc" else "waiting") for p in c["pids"]},
+                "errors": {"soot_calc": "NO DATA"},
+                "supported": [],
+            }
+            s.publish(snap, img1, c, 0, False, {"connected": True})
+            self.assertEqual(s.version, 1)
+            self.assertEqual(s.frame, b"")  # lazy: not encoded during publish()
+            st = json.loads(s.state_json)
+            soot_item = next(it for it in st["items"] if it["name"] == "soot_calc")
+            self.assertEqual(soot_item["error"], "NO DATA")
+
+            # Identical frame does not bump version
+            s.publish(snap, img1.copy(), c, 0, False, {"connected": True})
+            self.assertEqual(s.version, 1)
+
+            png = s.frame_png()
+            self.assertTrue(png.startswith(b"\x89PNG"))
+            self.assertEqual(s.frame, png)
+
+
 if __name__ == "__main__":
     unittest.main()

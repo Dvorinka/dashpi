@@ -352,7 +352,7 @@ const I18N = {
     "status_WAIT": "WAIT",
     "status_SEARCHING": "SEARCHING",
     "status_PI_OFFLINE": "Pi offline",
-    "health_unsupported": "Not in this car",
+    "health_unsupported": "PID unsupported",
     "health_nodata": "No data",
     "health_stale": "Stale",
     "health_waiting": "Waiting",
@@ -533,7 +533,7 @@ const I18N = {
     "status_WAIT": "PŘIPOJUJI",
     "status_SEARCHING": "HLEDÁM",
     "status_PI_OFFLINE": "Pi offline",
-    "health_unsupported": "V autě není",
+    "health_unsupported": "PID nepodporován",
     "health_nodata": "Bez dat",
     "health_stale": "Zastaralé",
     "health_waiting": "Čekám",
@@ -778,10 +778,13 @@ function onState(s) {
     const pid = draft?.pids?.find((p) => p.name === it.name);
     const label = pid ? sensorLabel(pid) : it.label;
     const hCls = HEALTH_CLS[it.health];
+    const hText = hCls !== undefined
+      ? (it.health === "nodata" && it.error ? `${t("health_nodata")} (${it.error})` : t("health_" + it.health))
+      : "";
     return h("div", { class: "card tile" + (it.alert ? " alert" : "") },
       h("div", { class: "top" }, icon(it.icon), label),
       h("div", { class: "val" + (it.old ? " old" : "") }, it.text, it.unit ? h("small", {}, it.unit) : null),
-      hCls !== undefined ? h("span", { class: "badge " + hCls }, t("health_" + it.health)) : null);
+      hCls !== undefined ? h("span", { class: "badge " + hCls, title: it.error || "" }, hText) : null);
   }));
   renderScreenChips();
   renderAdapter();
@@ -1028,7 +1031,10 @@ function updateSensorLive() {
     const b = document.querySelector(`[data-health="${it.name}"]`);
     if (b) {
       const hCls = HEALTH_CLS[it.health];
-      b.textContent = hCls !== undefined ? t("health_" + it.health) : "";
+      b.textContent = hCls !== undefined
+        ? (it.health === "nodata" && it.error ? `${t("health_nodata")} (${it.error})` : t("health_" + it.health))
+        : "";
+      b.title = it.error || "";
       b.className = "badge " + (hCls || "");
       b.hidden = hCls === undefined;
     }

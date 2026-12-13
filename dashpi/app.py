@@ -57,6 +57,10 @@ class App:
         else:
             self.source = Elm327(self._open_link, cfg["bluetooth"].get("timeout_s", 3.0), cfg["elm"].get("protocol", "6"))
         self.poller = Poller(self.source, cfg["pids"], cfg["elm"].get("default_header", "7E0"))
+        init_idx = cfg["display"].get("screen", 0) % len(cfg["screens"])
+        self.poller.focus = screen_names(cfg["screens"][init_idx]) | {
+            n for n in (cfg.get("regen", {}).get("pid"), cfg.get("regen", {}).get("temp_pid")) if n
+        }
         self.led = Led()
         self.led.set_mode(cfg.get("led", {}).get("mode", "status"))
         stats_path = os.path.join(os.path.dirname(os.path.abspath(config_path)), "dashpi-stats.json")
@@ -89,10 +93,16 @@ class App:
     def _remember(self, address: str, kind: str, name: str) -> None:
         """Persist the adapter that worked, so the next boot connects straight to it."""
         b = self.cfg["bluetooth"]
-        if (b.get("mac"), b.get("kind"), b.get("name")) == (address, kind, name):
+        ch = getattr(self.source.link, "channel", None) if kind == "classic" else None
+        name = name or b.get("name", "")
+        if (b.get("mac"), b.get("kind"), b.get("name"), b.get("channel")) == (address, kind, name, ch):
             return
         new = copy.deepcopy(self.cfg)
         new["bluetooth"].update(mac=address, kind=kind, name=name)
+        if ch is not None:
+            new["bluetooth"]["channel"] = ch
+        else:
+            new["bluetooth"].pop("channel", None)
         try:
             save_config(self.config_path, new)
         except OSError as e:
@@ -100,7 +110,7 @@ class App:
         self.cfg = new
         if self.shared:
             self.shared.set_config(new)
-        log.info("remembered adapter %s (%s, %s)", name or "?", address, kind)
+        log.info("remembered adapter %s (%s, %s, ch=%s)", name or "?", address, kind, ch)
 
     def _beat(self, now: float | None = None, force: bool = False) -> None:
         t = time.monotonic() if now is None else now
@@ -348,7 +358,7 @@ class App:
             adapter = {"address": self.target[0], "kind": self.target[1], "name": self.target[2],
                        "version": getattr(self.source, "version", ""), "connected": self.link_up,
                        "last_error": self.last_error}
-            self.shared.publish(snap, frame, self.cfg, idx, regen, adapter, self.scan_status(), self.adapter_scan)
+            self.shared.publish(snap, frame, self.cfg, idx, regen, adapter, self.scan_status(), self.adapter_scan, raw=raw)
 
     # ------------------------------------------------------------ loop
 
@@ -387,7 +397,7 @@ class App:
                 self.next_render = min(self.next_render, now + 1.0)
         self.led.tick(now)
         self._beat(now)
-        if not self._boot_diag_done and now - self._boot_mono >= 15.0:
+        if not self._boot_diag_done and now - self._boot_mono >= 45.0:
             self._boot_diag_done = True
             self._maybe_save_diag("post-boot", force=True)
 
@@ -397,6 +407,8 @@ class App:
         def _stop(*_):
             nonlocal stop
             stop = True
+            if self.shared:
+                self.shared.wake.set()
 
         signal.signal(signal.SIGTERM, _stop)
         signal.signal(signal.SIGINT, _stop)
@@ -406,7 +418,12 @@ class App:
                 self.step()
                 if once and self.last_frame is not None:
                     break
-                time.sleep(0.1)
+                dt = 0.08 if (self.led.mode == "status" and self.led.state in ("slow", "fast")) else 0.4
+                if self.shared:
+                    self.shared.wake.wait(dt)
+                    self.shared.wake.clear()
+                else:
+                    time.sleep(dt)
         finally:
             sd_notify("STOPPING=1")
             self.led.close()

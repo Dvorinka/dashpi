@@ -1,5 +1,6 @@
 """Diagnostic logging: in-memory ring buffer, power-cut-safe file persistence, and full system report."""
 
+import concurrent.futures
 import json
 import logging
 import logging.handlers
@@ -191,8 +192,33 @@ def collect_diagnostics(cfg: dict | None = None, state: dict | None = None) -> s
     def add(title: str, body: str) -> None:
         sections.append(f"=== {title} ===\n{body.strip()}")
 
-    def cmds(items: list[tuple[str, list[str]]]) -> str:
-        return "\n\n".join(f"$ {' '.join(cmd)}\n{_run_cmd(cmd)}" for _, cmd in items)
+    bt_cmds = [
+        ("rfkill", ["rfkill", "list"]),
+        ("hciconfig", ["hciconfig", "-a"]),
+        ("bt_show", ["bluetoothctl", "show"]),
+        ("bt_devices", ["bluetoothctl", "devices"]),
+        ("bt_paired", ["bluetoothctl", "devices", "Paired"]),
+    ]
+    net_cmds = [
+        ("boot_time", ["systemd-analyze", "time"]),
+        ("dashpi_net", ["systemctl", "status", "--no-pager", "dashpi-net"]),
+        ("ip", ["ip", "-br", "addr"]),
+        ("nmcli_status", ["nmcli", "general", "status"]),
+        ("nmcli_active", ["nmcli", "connection", "show", "--active"]),
+        ("iw_info", ["iw", "dev", "wlan0", "info"]),
+        ("iw_station", ["iw", "dev", "wlan0", "station", "dump"]),
+    ]
+    j_sys = ["journalctl", "-b", "--no-pager", "-n", "150", "-u", "dashpi", "-u", "dashpi-net", "-u", "bluetooth", "-u", "NetworkManager"]
+    j_kern = ["journalctl", "-b", "-k", "--no-pager", "-n", "80", "-g", "brcm|bluetooth|hci|rfkill|wlan|dwc2|g_ether|usb|spi"]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        bt_futs = [(cmd, pool.submit(_run_cmd, cmd)) for _, cmd in bt_cmds]
+        net_futs = [(cmd, pool.submit(_run_cmd, cmd)) for _, cmd in net_cmds]
+        j_sys_fut = pool.submit(_run_cmd, j_sys, 3.0)
+        j_kern_fut = pool.submit(_run_cmd, j_kern, 3.0)
+        bt_text = "\n\n".join(f"$ {' '.join(cmd)}\n{fut.result()}" for cmd, fut in bt_futs)
+        net_text = "\n\n".join(f"$ {' '.join(cmd)}\n{fut.result()}" for cmd, fut in net_futs)
+        j_sys_text = j_sys_fut.result()
+        j_kern_text = j_kern_fut.result()
 
     summary = [
         f"timestamp: {now}",
@@ -223,31 +249,10 @@ def collect_diagnostics(cfg: dict | None = None, state: dict | None = None) -> s
                 state_summary[k] = state[k]
     add("CONFIG & STATE", json.dumps({"config": cfg_summary, "state": state_summary}, indent=2, ensure_ascii=False))
 
-    add("BLUETOOTH", cmds([
-        ("rfkill", ["rfkill", "list"]),
-        ("hciconfig", ["hciconfig", "-a"]),
-        ("bt_show", ["bluetoothctl", "show"]),
-        ("bt_devices", ["bluetoothctl", "devices"]),
-        ("bt_paired", ["bluetoothctl", "devices", "Paired"]),
-    ]))
-
-    add("NETWORK", cmds([
-        ("ip", ["ip", "-br", "addr"]),
-        ("nmcli_status", ["nmcli", "general", "status"]),
-        ("nmcli_active", ["nmcli", "connection", "show", "--active"]),
-        ("iw_info", ["iw", "dev", "wlan0", "info"]),
-        ("iw_station", ["iw", "dev", "wlan0", "station", "dump"]),
-    ]))
-
-    add("SYSTEMD JOURNALS", _run_cmd(
-        ["journalctl", "-b", "--no-pager", "-n", "150", "-u", "dashpi", "-u", "bluetooth", "-u", "NetworkManager"],
-        timeout=3.0,
-    ))
-
-    add("KERNEL (BT/WIFI/USB/SPI)", _run_cmd(
-        ["journalctl", "-b", "-k", "--no-pager", "-n", "80", "-g", "brcm|bluetooth|hci|rfkill|wlan|dwc2|g_ether|usb|spi"],
-        timeout=3.0,
-    ))
+    add("BLUETOOTH", bt_text)
+    add("NETWORK", net_text)
+    add("SYSTEMD JOURNALS", j_sys_text)
+    add("KERNEL (BT/WIFI/USB/SPI)", j_kern_text)
 
     add("DASHPI MEMORY RING (DEBUG+)", get_text(600) or "(empty)")
 

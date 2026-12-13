@@ -55,12 +55,18 @@ def font(size: int, mono: bool = False) -> ImageFont.FreeTypeFont:
 
 def fit(d: ImageDraw.ImageDraw, text: str, max_w: float, max_h: float, start: int, mono: bool = False):
     """Largest font (<= start px) whose baseline-anchored text fits max_w x max_h."""
-    for size in range(max(6, int(start)), 5, -1):
-        f = font(size, mono)
+    lo, hi = 6, max(6, int(start))
+    best = lo
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        f = font(mid, mono)
         left, top, right, _ = d.textbbox((0, 0), text, font=f, anchor="ls")
         if right - left <= max_w and -top <= max_h:
-            return f
-    return font(6, mono)
+            best = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return font(best, mono)
 
 
 def convert(value: float | None, unit: str, units: dict) -> tuple[float | None, str]:

@@ -61,13 +61,28 @@ def rank(cands: list[Candidate]) -> list[Candidate]:
     return sorted(cands, key=lambda c: (not c.paired, not c.named_obd, -(c.rssi if c.rssi is not None else -200)))
 
 
-def available() -> bool:
+def _has_dbus() -> bool:
+    try:
+        import dbus_fast  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _has_bleak() -> bool:
     try:
         import bleak  # noqa: F401
         import dbus_fast  # noqa: F401
     except ImportError:
         return False
     return True
+
+
+def available() -> bool:
+    return _has_bleak()
+
+
+_paired_ok: set[str] = set()
 
 
 def env_summary() -> str:
@@ -134,7 +149,7 @@ class RfcommLink:
                 s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
             except OSError as e:
                 raise LinkError(f"cannot create RFCOMM socket: {e}") from e
-            s.settimeout(8)
+            s.settimeout(4)
             try:
                 s.connect((self.address, ch))
             except OSError as e:
@@ -333,20 +348,38 @@ def open_link(address: str, kind: str, channel: int | None = None):
             errors.append("BLE needs bleak (apt install python3-bleak)")
             continue
         log.info("trying %s transport for %s", k, address)
-        if k == "classic" and available():
+        if k == "classic":
+            link = RfcommLink(address, channel)
             try:
-                pair(address)
+                link.open()
+                _paired_ok.add(address.upper())
+                return link
             except LinkError as e:
-                log.info("pairing %s skipped: %s", address, e)
-        link = RfcommLink(address, channel) if k == "classic" else BleLink(address)
-        try:
-            link.open()
-            return link
-        except LinkError as e:
-            log.info("%s transport failed for %s: %s", k, address, e)
-            errors.append(str(e))
-            if i + 1 < len(kinds):
-                time.sleep(0.5)
+                err = e
+                if address.upper() not in _paired_ok and _has_dbus():
+                    try:
+                        pair(address)
+                    except LinkError as pe:
+                        log.info("pairing %s skipped: %s", address, pe)
+                    else:
+                        try:
+                            link.open()
+                            _paired_ok.add(address.upper())
+                            return link
+                        except LinkError as e2:
+                            err = e2
+                log.info("%s transport failed for %s: %s", k, address, err)
+                errors.append(str(err))
+        else:
+            link = BleLink(address)
+            try:
+                link.open()
+                return link
+            except LinkError as e:
+                log.info("%s transport failed for %s: %s", k, address, e)
+                errors.append(str(e))
+        if i + 1 < len(kinds):
+            time.sleep(0.5)
     msg = "; ".join(errors)
     log.warning("open_link(%s) failed: %s", address, msg)
     raise LinkError(msg)
@@ -606,7 +639,9 @@ async def _pair(address: str) -> None:
         obj = await _bluez(bus, path)
         dev = obj.get_interface("org.bluez.Device1")
         props = obj.get_interface("org.freedesktop.DBus.Properties")
-        if not (await props.call_get("org.bluez.Device1", "Paired")).value:
+        if (await props.call_get("org.bluez.Device1", "Paired")).value:
+            _paired_ok.add(address.upper())
+        else:
             agent = _agent_class()()
             bus.export(AGENT_PATH, agent)
             mgr = (await _bluez(bus, "/org/bluez")).get_interface("org.bluez.AgentManager1")
@@ -623,10 +658,12 @@ async def _pair(address: str) -> None:
                     try:
                         await asyncio.wait_for(dev.call_pair(), 25)
                         log.info("paired %s with PIN %s", address, pin)
+                        _paired_ok.add(address.upper())
                         break
                     except DBusError as e:
                         log.info("pairing %s PIN %s error: type=%s text=%s", address, pin, e.type, e.text)
                         if "AlreadyExists" in (e.type or ""):
+                            _paired_ok.add(address.upper())
                             break
                         last = e
                         err_tag = f"{e.type or ''} {e.text or ''}".lower()
@@ -659,8 +696,8 @@ async def _pair(address: str) -> None:
 
 
 def pair(address: str) -> None:
-    if not available():
-        raise LinkError("pairing needs bleak/dbus-fast")
+    if not _has_dbus():
+        raise LinkError("pairing needs dbus-fast")
     try:
         _Loop.get().run(_pair(address), 120)
     except LinkError:

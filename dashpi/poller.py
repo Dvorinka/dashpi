@@ -46,11 +46,13 @@ class Poller:
         self.values = {k: v for k, v in self.values.items() if k in names}
         self.misses = {n: 0 for n in names}
         self.next_due = {n: 0.0 for n in names}
+        self.errors: dict[str, str] = {}
 
     def reset_link(self) -> None:
         self.ecu_ok: bool | None = None  # None until the first OBD answer after (re)connect
         self.supported: set[int] | None = None  # mode 01 PIDs the ECU says it has
         self.last_data = None  # monotonic time of the last decoded value
+        self.errors = {}
         for name in self.next_due:
             self.next_due[name] = 0.0
             self.misses[name] = 0
@@ -82,12 +84,21 @@ class Poller:
 
     def tick(self, now: float) -> None:
         """Query every due sensor once. LinkError propagates so the caller can reconnect."""
-        if self.ecu_ok and self.supported is None:
+        ecu_down = False
+        if self.supported is None:
             try:
                 self._detect_supported()
-            except EcuOffline:
+                if self.supported:
+                    self.ecu_ok = True
+            except EcuOffline as e:
+                if self.ecu_ok is not False:
+                    log.info("ECU offline: %s", e)
                 self.ecu_ok = False
-        for p in self.pids:
+                ecu_down = True
+        ordered = [p for p in self.pids if p["name"] in self.focus] + [
+            p for p in self.pids if p["name"] not in self.focus
+        ]
+        for p in ordered:
             name = p["name"]
             if not p["cmd"] or now < self.next_due[name]:  # no cmd: virtual sensor, fed not polled
                 continue
@@ -99,22 +110,27 @@ class Poller:
                 self.next_due[name] = now + UNSUPPORTED_RETRY_S
                 continue
             is_at = p["cmd"].upper().startswith("AT")
+            if ecu_down and not is_at:
+                continue
             try:
                 v = decode(p, self.source.query(p.get("header", self.default_header), p["cmd"]))
             except EcuOffline as e:
                 if self.ecu_ok is not False:
                     log.info("ECU offline: %s", e)
                 self.ecu_ok = False
+                ecu_down = True
                 continue
             if v is None:
                 self.misses[name] += 1
+                why = getattr(self.source, "last_raw", "") or "no reply"
+                self.errors[name] = why
                 if self.misses[name] == MISSES_BEFORE_NODATA:
-                    why = getattr(self.source, "last_raw", "") or "empty reply"
                     log.warning("%s (%s) not answering (%s), retrying every %.0fs", name, p["cmd"], why, NODATA_RETRY_S)
                 if self.misses[name] >= MISSES_BEFORE_NODATA:
                     self.next_due[name] = now + NODATA_RETRY_S
                 continue
             self.misses[name] = 0
+            self.errors.pop(name, None)
             self.values[name] = (v, now)
             self.last_data = now
             if not is_at:
@@ -150,5 +166,6 @@ class Poller:
             "values": {p["name"]: self.fresh(p["name"], now) for p in self.pids},
             "last": {name: v for name, (v, _) in self.values.items()},  # for the offline card
             "health": {p["name"]: self.status_of(p, now) for p in self.pids},
+            "errors": dict(self.errors),
             "supported": sorted(self.supported) if self.supported else [],
         }
