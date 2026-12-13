@@ -36,7 +36,8 @@
   "regen": {
     "pid": "",
     "temp_pid": "dpf_temp",
-    "temp_c": 500
+    "temp_c": 500,
+    "soot_pid": "soot_calc"
   },
   "screens": [
     {
@@ -68,7 +69,8 @@
       "bottom": [
         "stat_last_min",
         "stat_avg_min",
-        "stat_count"
+        "stat_count",
+        "stat_start_g"
       ],
       "top_right": "battery"
     }
@@ -211,6 +213,18 @@
       "cmd": "",
       "stale_s": 60,
       "note": "Computed on the Pi: finished regenerations counted since the stats file was created."
+    },
+    {
+      "group": "Stats",
+      "name": "stat_start_g",
+      "label": "START G",
+      "title": "REGENERACE ZAČÍNÁ PŘI",
+      "icon": "dpf",
+      "cmd": "",
+      "unit": "g",
+      "decimals": 1,
+      "stale_s": 60,
+      "note": "Computed on the Pi: average soot load at the moment regenerations start. After a few regens, set the soot sensor's 'Bar full at' to this value - it is your car's real regen trigger, not the shipped guess. Soot is sampled when the temperature crosses the threshold, so it reads slightly low."
     }
   ]
 }

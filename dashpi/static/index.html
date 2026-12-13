@@ -173,6 +173,29 @@ nav button.on { color: var(--text); }
   <h2>Car</h2>
   <div class="card stack"><p id="ecu-info" class="note">Waiting for the engine ECU.</p></div>
 
+  <h2>Scan for data IDs</h2>
+  <div class="card stack">
+    <p class="note">Asks the engine ECU about a range of data IDs and lists everything that answers. This is how you find your car's soot and regeneration values: scan with the ignition on, then compare the numbers with VCDS, OBDeleven or a scan tool. Polling keeps running in the background; a full range takes a few minutes.</p>
+    <div class="row">
+      <label class="f">ECU header<input id="s-header" value="7E0" autocapitalize="characters" spellcheck="false"></label>
+      <label class="f">Range<input id="s-range" placeholder="221100-11FF" autocapitalize="characters" spellcheck="false" data-testid="scan-range"></label>
+    </div>
+    <div class="chips" id="s-chips"></div>
+    <div class="hstack">
+      <button class="btn primary" id="s-start" data-testid="scan-start">Start scan</button>
+      <button class="btn danger" id="s-cancel" hidden>Cancel</button>
+    </div>
+    <div id="s-progress" hidden>
+      <div style="background:var(--field);border-radius:99px;height:8px;overflow:hidden"><div id="s-bar" style="background:var(--accent);height:100%;width:0%;transition:width .3s"></div></div>
+      <p class="note" id="s-status" style="margin-top:6px"></p>
+    </div>
+  </div>
+  <div id="s-out" hidden>
+    <h2>Scan results</h2>
+    <div class="list" id="s-hits"></div>
+    <p class="note" style="margin-top:8px">Numbers are the first two bytes interpreted three ways. Pick the scaling that matches what your scan tool shows for the same value - that scaling is saved with the sensor. For anything more complex, note the ID and use the read-a-value tool below.</p>
+  </div>
+
   <h2>Read a value from the car</h2>
   <div class="card stack">
     <div class="row">
@@ -275,6 +298,7 @@ function onState(s) {
   renderScreenChips();
   renderAdapter();
   updateSensorLive();
+  renderScan(s.scan);
 }
 
 function connectEvents() {
@@ -418,7 +442,11 @@ function renderScreens() {
       sensorSelect(r.pid || "", true, (v) => { r.pid = v; changed(); }, "None")),
     h("label", { class: "f" }, "Otherwise use temperature from",
       sensorSelect(r.temp_pid || "", true, (v) => { r.temp_pid = v; changed(); }, "None")),
-    numField("Regeneration at or above (°C)", r, "temp_c", { min: 100, max: 1000 }));
+    numField("Regeneration at or above (°C)", r, "temp_c", { min: 100, max: 1000 }),
+    numField("Ends below (°C, empty = 50 under start)", r, "temp_off_c", { min: 50, max: 1000 }, true),
+    h("p", { class: "note" }, "The two temperatures make a hysteresis band, so a borderline reading cannot flip the state back and forth."),
+    h("label", { class: "f" }, "Soot sensor (for regeneration statistics)",
+      sensorSelect(r.soot_pid || "", true, (v) => { r.soot_pid = v; changed(); }, "None")));
   draft.units = draft.units || {};
   $("display-cfg").replaceChildren(
     h("label", { class: "f" }, "Display language"),
@@ -653,6 +681,64 @@ $("p-save").addEventListener("click", () => newCustom({
   scale: Number($("d-scale").value) || 1, offset: Number($("d-offset").value) || 0,
   signed: $("d-signed").value === "1", decimals: 2, verify: true,
 }));
+
+// ---------- car: DID scan ----------
+const SCAN_PRESETS = [
+  ["221100-11FF", "VAG soot calc cluster"],
+  ["222000-20FF", "VAG measured soot / regen cluster"],
+];
+$("s-chips").replaceChildren(...SCAN_PRESETS.map(([range, text]) =>
+  h("button", { type: "button", onclick: () => { $("s-range").value = range; } }, text)));
+
+let scanJson = "";
+
+function interpChips(hit) {
+  const bytes = hit.hex ? hit.hex.split(" ").map((x) => parseInt(x, 16)) : [];
+  if (bytes.length < 2) return [];
+  const raw = bytes[0] * 256 + bytes[1];
+  return [[1, String(raw)], [0.1, (raw / 10).toFixed(1)], [0.01, (raw / 100).toFixed(2)]].map(([scale, text]) =>
+    h("button", { type: "button", title: `Save as sensor, scale ${scale}`, onclick: () => {
+      newCustom({ cmd: hit.cmd, header: $("s-header").value.toUpperCase() || "7E0", length: 2, scale, decimals: scale === 1 ? 0 : 2, verify: true });
+      toast(`Sensor added from ${hit.cmd}`);
+    } }, text));
+}
+
+function renderScan(scan) {
+  const j = JSON.stringify(scan);
+  if (j === scanJson) return;
+  scanJson = j;
+  const running = scan && scan.active;
+  $("s-start").hidden = running;
+  $("s-cancel").hidden = !running;
+  $("s-progress").hidden = !scan;
+  if (!scan) { $("s-out").hidden = true; return; }
+  $("s-bar").style.width = scan.total ? `${(100 * scan.done) / scan.total}%` : "0%";
+  $("s-status").textContent = scan.active
+    ? `Scanning ${scan.done} of ${scan.total}, ${scan.hits.length} answered...`
+    : scan.error ? `Scan stopped: ${scan.error}. ${scan.hits.length} answered.`
+    : `Finished: ${scan.hits.length} of ${scan.total} answered.`;
+  const hits = scan.hits || [];
+  $("s-out").hidden = !(scan.done || scan.hits.length);
+  $("s-hits").replaceChildren(...(hits.length ? hits.map((hit) =>
+    h("div", {},
+      h("span", { class: "meta" }, h("b", { class: "mono" }, hit.cmd),
+        h("span", { class: "mono" }, hit.hex || hit.text || "")),
+      h("span", { class: "hstack", style: "gap:4px" }, interpChips(hit))))
+    : scan.active ? [] : [h("div", {}, h("span", { class: "meta note" },
+      "Nothing answered in this range. Try another cluster, a different header, or look up your car's data IDs in owner forums and scan a narrow window around them."))]));
+}
+
+$("s-start").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/pidscan", { method: "POST", body: JSON.stringify({ header: $("s-header").value, range: $("s-range").value }) });
+    if (r.error) throw new Error(r.error);
+    scanJson = "";  // force a redraw with the fresh scan
+  } catch (e) { toast(e.message, true); }
+});
+$("s-cancel").addEventListener("click", async () => {
+  try { await api("/api/pidscan", { method: "POST", body: JSON.stringify({ cancel: true }) }); }
+  catch (e) { toast(e.message, true); }
+});
 
 // ---------- boot ----------
 tabFromHash();

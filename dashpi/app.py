@@ -55,6 +55,8 @@ class App:
         stats_path = os.path.join(os.path.dirname(os.path.abspath(config_path)), "dashpi-stats.json")
         self.stats = RegenStats(stats_path)
         self.link_up = self.searching = False
+        self.scan: dict | None = None  # active DID scan: header, cmds, idx, hits, error
+        self.regen = False  # hysteresis memory for temperature-inferred regen detection
         self.backoff, self.next_connect, self.next_render = 2.0, 0.0, 0.0
         self.last_frame, self.last_screen, self.last_beat = None, None, 0.0
         self.shared = self.server = None
@@ -122,6 +124,9 @@ class App:
         log.warning("link lost: %s", why)
         self.source.close()
         self.link_up, self.next_connect = False, now + 1.0
+        if self.scan and not self.scan.get("finished"):
+            self.scan["error"] = "link lost"
+            self.scan["stop"] = True
 
     # ------------------------------------------------------------ config from the phone
 
@@ -141,7 +146,20 @@ class App:
         """Probe and adapter-search requests from the web thread, executed here so the adapter has one owner."""
         for job in self.shared.take_jobs():
             try:
-                if job["kind"] == "scan":
+                if job["kind"] == "pidscan":
+                    if self.scan and not self.scan.get("finished"):
+                        job["result"] = {"error": "a scan is already running"}
+                    elif not self.link_up:
+                        job["result"] = {"error": "no link to the adapter"}
+                    else:
+                        self.scan = {"header": job["header"], "cmds": job["cmds"], "idx": 0, "hits": [], "error": None}
+                        job["result"] = {"started": True, "total": len(job["cmds"])}
+                elif job["kind"] == "pidscan_cancel":
+                    if self.scan and not self.scan.get("finished"):
+                        self.scan["error"] = "cancelled"
+                        self.scan["stop"] = True
+                    job["result"] = {"cancelled": True}
+                elif job["kind"] == "scan":
                     cands = self.source.scan() if self.sim else bt.scan()
                     job["result"] = {"adapters": [c.as_dict() for c in cands]}
                 elif not self.link_up:
@@ -166,6 +184,49 @@ class App:
             finally:
                 job["done"].set()
 
+    # ------------------------------------------------------------ DID scan
+
+    SCAN_BURST = 3  # IDs per loop iteration, after the due sensors: scanning never starves polling
+    SCAN_TIMEOUT = 1.0  # a DID that does not exist usually gets a fast negative; this is the worst case
+
+    def _scan_burst(self) -> None:
+        s = self.scan
+        if not s or s.get("finished") or not self.link_up:
+            return
+        for _ in range(self.SCAN_BURST):
+            if s["idx"] >= len(s["cmds"]) or s.get("stop"):
+                break
+            cmd = s["cmds"][s["idx"]]
+            try:
+                resp = self.source.query(s["header"], cmd, self.SCAN_TIMEOUT) if not self.sim                     else self.source.query(s["header"], cmd)
+            except EcuOffline:
+                s["error"] = "ECU offline (ignition on?)"
+                s["stop"] = True
+                return
+            if resp is not None:
+                hit = {"cmd": cmd}
+                if isinstance(resp, str):
+                    hit["text"] = resp.replace("\r", " ").replace(">", "").strip()
+                else:
+                    hit["hex"] = resp.hex(" ").upper()
+                s["hits"].append(hit)
+            s["idx"] += 1
+        if s["idx"] >= len(s["cmds"]) or s.get("stop"):
+            s["finished"] = True
+            log.info("scan %s done: %d of %d answered%s", s["header"], len(s["hits"]), len(s["cmds"]),
+                     f" ({s['error']})" if s["error"] else "")
+            self.next_render = 0.0  # publish the result now, not at the next draw tick
+
+    def scan_status(self) -> dict | None:
+        if not self.scan:
+            return None
+        s = self.scan
+        # stop is set for every terminal abort (cancel, link lost, ECU offline); the burst loop marks
+        # natural completion. A link drop never re-enters the burst, so stop alone must end the scan here.
+        finished = bool(s.get("finished") or s.get("stop"))
+        return {"active": not finished, "done": s["idx"], "total": len(s["cmds"]), "hits": s["hits"],
+                "error": s["error"] if finished else None, "header": s["header"]}
+
     # ------------------------------------------------------------ drawing
 
     def _screen(self, now: float, regen: bool) -> int:
@@ -179,9 +240,12 @@ class App:
 
     def _draw(self, now: float, force: bool = False) -> None:
         snap = self.poller.snapshot(now, self.link_up, self.sim, self.searching)
-        regen = regen_active(snap["values"], self.cfg.get("regen", {}))
+        regen = regen_active(snap["values"], self.cfg.get("regen", {}), prev=self.regen)
+        self.regen = regen  # hysteresis memory; offline frames evaluate False and reset it, which matches reality
         if snap["status"] in ("LIVE", "SIM"):  # never infer edges from stale or missing data
-            self.stats.update(now, time.time(), regen, snap["values"].get("speed"))
+            rule = self.cfg.get("regen", {})
+            self.stats.update(now, time.time(), regen, snap["values"].get("speed"),
+                              snap["values"].get(rule.get("soot_pid") or ""))
             for n, v in self.stats.sensor_values().items():
                 if n in self.poller.next_due:  # only sensors still present in the config
                     self.poller.values[n] = (v, now)
@@ -189,7 +253,7 @@ class App:
         idx = self._screen(now, regen)
         self.poller.focus = screen_names(self.cfg["screens"][idx]) | {
             n for n in (self.cfg["regen"].get("pid"), self.cfg["regen"].get("temp_pid")) if n}
-        frame = render(snap, self.cfg, self.display.size, idx)
+        frame = render(snap, self.cfg, self.display.size, idx, regen)
         raw = frame.tobytes()
         if force or raw != self.last_frame:  # e-paper: never redraw an identical frame
             self.display.show(frame, full=idx != self.last_screen)
@@ -197,7 +261,7 @@ class App:
         if self.shared:
             adapter = {"address": self.target[0], "kind": self.target[1], "name": self.target[2],
                        "version": getattr(self.source, "version", ""), "connected": self.link_up}
-            self.shared.publish(snap, frame, self.cfg, idx, regen, adapter)
+            self.shared.publish(snap, frame, self.cfg, idx, regen, adapter, self.scan_status())
 
     # ------------------------------------------------------------ loop
 
@@ -220,6 +284,7 @@ class App:
                 self._run_jobs()
             if self.link_up:
                 self.poller.tick(now)
+                self._scan_burst()
                 last = self.poller.last_data
                 if self.poller.ecu_ok and last and now - last > STALL_S:
                     self._drop(f"no data for {STALL_S:.0f}s, re-initialising adapter", now)
@@ -228,6 +293,8 @@ class App:
         if now >= self.next_render:
             self._draw(now)
             self.next_render = now + self.cfg["display"].get("refresh_s", 2.0)
+            if self.scan and not self.scan.get("finished"):
+                self.next_render = min(self.next_render, now + 1.0)
         if now - self.last_beat > 10:
             sd_notify("WATCHDOG=1")
             self.last_beat = now

@@ -20,7 +20,8 @@ log = logging.getLogger(__name__)
 SAVE_EVERY_S = 900.0  # km_since changes while driving; flush occasionally, not every loop
 SPEED_PID = "speed"  # integrated into km since regen when present and fresh
 
-EMPTY = {"count": 0, "total_dur_s": 0.0, "last_end": None, "last_dur_s": None, "km_since": 0.0}
+EMPTY = {"count": 0, "total_dur_s": 0.0, "last_end": None, "last_dur_s": None, "km_since": 0.0,
+         "start_sum_g": 0.0, "start_n": 0}
 
 
 class RegenStats:
@@ -54,7 +55,7 @@ class RegenStats:
         except OSError as e:
             log.warning("stats not saved: %s", e)
 
-    def update(self, mono: float, wall: float, regen: bool, speed_kmh: float | None) -> None:
+    def update(self, mono: float, wall: float, regen: bool, speed_kmh: float | None, soot_g: float | None = None) -> None:
         """Feed fresh regen state. Call only when values are fresh (LIVE/SIM), never on stale data."""
         dt = 0.0 if self._last_update is None else max(0.0, min(mono - self._last_update, 30.0))
         self._last_update = mono
@@ -65,6 +66,10 @@ class RegenStats:
                 self._dirty = True
         if regen and self.active_since is None:
             self.active_since = mono
+            if soot_g is not None and 0 < soot_g < 100:  # the load the ECU started burning at
+                self.data["start_sum_g"] += soot_g
+                self.data["start_n"] += 1
+                self._dirty = True
         elif not regen and self.active_since is not None:
             dur = mono - self.active_since
             self.active_since = None
@@ -92,4 +97,6 @@ class RegenStats:
         if d["last_end"]:
             out["stat_h_since"] = round((time.time() - d["last_end"]) / 3600, 1)
             out["stat_last_min"] = round(d["last_dur_s"] / 60, 1)
+        if d.get("start_n"):
+            out["stat_start_g"] = round(d["start_sum_g"] / d["start_n"], 1)
         return out

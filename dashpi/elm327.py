@@ -97,18 +97,18 @@ class Elm327:
             self.link.close()
         self.link = None
 
-    def query(self, header: str, cmd: str) -> bytes | str | None:
+    def query(self, header: str, cmd: str, timeout: float | None = None) -> bytes | str | None:
         """AT commands return the raw text. OBD/UDS commands return the parsed payload or None."""
         if cmd.upper().startswith("AT"):
             return self._cmd(cmd)
         self._set_header(header)
         if self._single_reply and header.upper() != "7DF":
-            reply = self._cmd(cmd + "1")
+            reply = self._cmd(cmd + "1", timeout)
             if "?" not in reply.split():
                 return parse_response(cmd, reply)
             self._single_reply = False  # old clone without response-count support
             log.info("adapter ignores response counts; using plain requests")
-        return parse_response(cmd, self._cmd(cmd))
+        return parse_response(cmd, self._cmd(cmd, timeout))
 
     def _set_header(self, header: str) -> None:
         if header == self._header:

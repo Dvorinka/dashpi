@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .config import HEADER, MAC, PROBE_AT, save_config, valid_cmd, validate
+from .config import HEADER, MAC, PROBE_AT, save_config, scan_cmds, valid_cmd, validate
 from .icons import ICONS, icon_png
 from .library import LIBRARY
 from .render import fmt, is_alert
@@ -93,7 +93,7 @@ class Shared:
             except queue.Empty:
                 return out
 
-    def publish(self, snap: dict, frame, cfg: dict, screen: int, regen: bool, adapter: dict) -> None:
+    def publish(self, snap: dict, frame, cfg: dict, screen: int, regen: bool, adapter: dict, scan: dict | None = None) -> None:
         units = cfg.get("units", {})
         items = []
         for p in cfg["pids"]:
@@ -110,7 +110,7 @@ class Shared:
         frame.convert("L").resize((frame.width * 2, frame.height * 2)).save(buf, "PNG")
         png = buf.getvalue()
         state = {"status": snap["status"], "regen": regen, "screen": screen, "items": items,
-                 "adapter": adapter, "supported": snap["supported"], "sim": self.sim}
+                 "adapter": adapter, "supported": snap["supported"], "sim": self.sim, "scan": scan}
         with self.cond:
             if png != self.frame:
                 self.frame, self.version = png, self.version + 1
@@ -229,7 +229,19 @@ def make_handler(shared: Shared):
             body = self._body()
             if body is None:
                 return
-            if path == "/api/probe":
+            if path == "/api/pidscan":
+                if body.get("cancel"):
+                    self._json(200, shared.submit({"kind": "pidscan_cancel"}, 10))
+                    return
+                header = str(body.get("header", "7E0")).upper()
+                if not HEADER.fullmatch(header):
+                    return self._json(400, {"error": "header must be an 11-bit CAN ID like 7E0"})
+                try:
+                    cmds = scan_cmds(str(body.get("range", "")))
+                except ValueError as e:
+                    return self._json(400, {"error": str(e)})
+                self._json(200, shared.submit({"kind": "pidscan", "header": header, "cmds": cmds}, 10))
+            elif path == "/api/probe":
                 header = str(body.get("header", "7E0")).upper()
                 cmd = str(body.get("cmd", "")).upper().replace(" ", "")
                 if not HEADER.fullmatch(header) or not valid_cmd(cmd, PROBE_AT):

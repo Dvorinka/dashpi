@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 
 from dashpi.__main__ import expand
 from dashpi.bt import Candidate, LinkError, pick_chars, rank
-from dashpi.config import load_config, validate
+from dashpi.config import load_config, scan_cmds, validate
 from dashpi.elm327 import EcuOffline, Elm327, parse_response, parse_supported, parse_volts
 from dashpi.icons import ICONS, draw_icon, icon_png
 from dashpi.library import LIBRARY
@@ -205,6 +205,58 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(icon_png(name).startswith(b"\x89PNG"))
 
 
+class ScanValidation(unittest.TestCase):
+    def test_expand_and_cap(self):
+        self.assertEqual(scan_cmds("22114F"), ["22114F"])
+        self.assertEqual(len(scan_cmds("221100-11FF")), 256)
+        with self.assertRaises(ValueError):
+            scan_cmds("221000-2212FF")  # over the 256 cap
+        with self.assertRaises(ValueError):
+            scan_cmds("2E1100-2E11FF")  # write service refused even inside a range
+        with self.assertRaises(ValueError):
+            scan_cmds("junk")
+
+
+class Hysteresis(unittest.TestCase):
+    RULE = {"temp_pid": "dpf_temp", "temp_c": 500}
+
+    def test_band_holds_state(self):
+        self.assertFalse(regen_active({"dpf_temp": 480}, self.RULE))
+        self.assertTrue(regen_active({"dpf_temp": 510}, self.RULE))
+        self.assertTrue(regen_active({"dpf_temp": 470}, self.RULE, prev=True))   # inside the band: held
+        self.assertFalse(regen_active({"dpf_temp": 470}, self.RULE, prev=False))  # never started
+        self.assertFalse(regen_active({"dpf_temp": 440}, self.RULE, prev=True))  # below the band: over
+
+    def test_custom_off_threshold(self):
+        rule = {"temp_pid": "dpf_temp", "temp_c": 500, "temp_off_c": 460}
+        self.assertTrue(regen_active({"dpf_temp": 465}, rule, prev=True))
+        self.assertFalse(regen_active({"dpf_temp": 455}, rule, prev=True))
+
+    def test_explicit_pid_ignores_hysteresis(self):
+        rule = {"pid": "regen_active", "temp_pid": "dpf_temp", "temp_c": 500}
+        self.assertTrue(regen_active({"regen_active": 1.0, "dpf_temp": 100}, rule, prev=False))
+
+    def test_validation_accepts_temp_off(self):
+        c = cfg()
+        c["regen"]["temp_off_c"] = 450
+        c["regen"]["soot_pid"] = "soot_calc"
+        validate(c)
+        with self.assertRaises(ValueError):
+            c["regen"]["temp_off_c"] = 2000
+            validate(c)
+
+
+class SimDuplicateCmd(unittest.TestCase):
+    def test_known_value_wins_over_duplicate(self):
+        sim = Simulator([], drop_every=0)
+        pair = [{"cmd": "22114F", "name": "custom_1", "length": 2}, {"cmd": "22114F", "name": "soot_calc", "length": 2}]
+        for order in (pair, list(reversed(pair))):
+            sim.configure(order)
+            sim.connect()
+            self.assertIsNotNone(sim.query("7E0", "22114F"))
+            sim.close()
+
+
 class AppWithWeb(unittest.TestCase):
     """The real main loop in sim mode, its web server on an ephemeral port."""
 
@@ -285,6 +337,36 @@ class AppWithWeb(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(self.path.read_text())["bluetooth"]["mac"], "11:22:33:44:55:66")
 
+    def test_pidscan_flow(self):
+        status, body = self.call("POST", "/api/pidscan", {"header": "7E0", "range": "22114C-221151"})
+        self.assertEqual((status, body.get("total")), (200, 6))
+        self.assertEqual(self.call("POST", "/api/pidscan", {"header": "7E0", "range": "221100"})[1].get("error"),
+                         "a scan is already running")
+        scan = None
+        for _ in range(80):
+            time.sleep(0.1)
+            scan = self.call("GET", "/api/state")[1]["scan"]
+            if scan and not scan["active"]:
+                break
+        self.assertFalse(scan["active"])
+        self.assertEqual([h["cmd"] for h in scan["hits"]], ["22114F"])  # the sim's soot_calc DID
+        self.assertIsNone(scan["error"])
+        # cancel path on a bigger scan
+        self.call("POST", "/api/pidscan", {"header": "7E0", "range": "221100-2211FF"})
+        time.sleep(0.5)
+        self.assertEqual(self.call("POST", "/api/pidscan", {"cancel": True})[1], {"cancelled": True})
+        scan = {}
+        for _ in range(40):  # the cancel publishes on the next draw tick
+            time.sleep(0.1)
+            scan = self.call("GET", "/api/state")[1]["scan"] or {}
+            if scan.get("error"):
+                break
+        self.assertEqual((scan["active"], scan["error"]), (False, "cancelled"))
+        self.assertLess(scan["done"], scan["total"])
+        # validation
+        self.assertEqual(self.call("POST", "/api/pidscan", {"header": "7E0", "range": "2E1100-2E11FF"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/pidscan", {"header": "7E0", "range": "221000-2212FF"})[0], 400)
+
     def test_events_stream(self):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/events", timeout=5) as r:
             line = r.readline().decode()
@@ -335,6 +417,24 @@ class RegenStatsTests(unittest.TestCase):
         v = again.sensor_values()
         self.assertEqual(v["stat_count"], 1.0)
         self.assertAlmostEqual(v["stat_avg_min"], 320 / 60, places=1)
+
+    def test_start_soot_averaged_and_persisted(self):
+        wall = 1000.0
+        s = self.cls(self.path)
+        for start_g, base in ((16.0, 0), (18.0, 1000)):
+            for i in range(0, 310, 10):
+                s.update(float(base + i), wall + base + i, True, 50.0, start_g - i * 0.01)
+            s.update(float(base + 320), wall + base + 320, False, 50.0, 4.0)
+        self.assertAlmostEqual(s.sensor_values()["stat_start_g"], 17.0, places=1)
+        again = self.cls(self.path)
+        self.assertAlmostEqual(again.sensor_values()["stat_start_g"], 17.0, places=1)
+
+    def test_no_soot_no_sensor(self):
+        s = self.cls(self.path)
+        for i in range(0, 310, 10):
+            s.update(float(i), 1000.0 + i, True, 50.0)  # no soot fed
+        s.update(320.0, 1320.0, False, 50.0)
+        self.assertNotIn("stat_start_g", s.sensor_values())
 
     def test_corrupt_file_starts_clean(self):
         Path(self.path).write_text("not json")

@@ -1,8 +1,32 @@
 # dashpi
 
-A dedicated DPF gauge for a VAG 1.4 TDI EA288 (CUSB): a Raspberry Pi Zero W, a small Waveshare
-e-paper HAT and a Bluetooth ELM327 (Vgate iCar Pro, Classic or BLE). The Pi finds the adapter
-by itself. You change what it shows from your phone.
+A dedicated DPF gauge built around a Raspberry Pi Zero W, a small Waveshare e-paper HAT and a
+Bluetooth ELM327 (Vgate iCar Pro, Classic or BLE). The Pi finds the adapter by itself. You change
+what it shows from your phone.
+
+Developed on a VAG 1.4 TDI (EA288/CUSB). Everything standard (temperatures, RPM, speed, voltages)
+works on any OBD-II diesel, and the phone app can scan the car for the manufacturer-specific soot
+and regeneration data IDs, so other cars can be adopted without guesswork.
+
+## Quick start: the ready-made image
+
+The fastest path is the pre-built Raspberry Pi OS image from the
+[releases page](https://github.com/Dvorinka/dashpi/releases): everything is installed, the hotspot,
+the service and the watchdog are already configured, and the Pi needs no internet at any point.
+
+1. Download `dashpi-*-raspios-*-armhf-lite.img.xz` and flash it to a microSD card (Raspberry Pi
+   Imager or balenaEtcher; both write `.xz` images directly).
+2. Put the card in the Pi Zero W with the e-paper HAT attached and power it. First boot takes
+   about two minutes (the filesystem expands to fill the card, then the service starts).
+3. On your phone, join the Wi-Fi **`dashpi`** (password **`dashpi-obd`** — change it, see below)
+   and open **http://10.42.0.1:8080**. Add the page to your home screen.
+4. Plug the ELM327 into the car, ignition on. The Pi finds it, pairs if needed and remembers it.
+   First pairing can take a minute; later boots connect in seconds.
+5. SSH is enabled for maintenance: `ssh pi@10.42.0.1` (user `pi`, password `dashpi` — change it
+   with `passwd`).
+
+The image's config seed is `/boot/firmware/dashpi.json`; every phone edit is saved there. The rest
+of this README is the manual setup and the reference documentation.
 
 ## The screen
 
@@ -44,6 +68,10 @@ on any screen, and the default config adds a third screen with them:
 - **Hours since regen.**
 - **Duration of the last regeneration** and the **average duration**.
 - **Count** of finished regenerations.
+- **Soot load at the start of a regeneration** (average). This is measured from your own car: after
+  a few regens it tells you the real trigger level, so you can replace the placeholder **Bar full
+  at** with fact. It is sampled when the detection fires, so it reads slightly low. Pick the soot
+  sensor it watches under **Regeneration detection**.
 
 A burn shorter than 30 s counts as noise, not a regen. Distance is approximate: it is integrated
 only while the adapter is connected, so fuel-cut coasting with the ignition off and the like are
@@ -68,7 +96,9 @@ applies without a restart.
   library group shows how many more sensors it has. You can also add a custom request.
 - **Car:** the connected adapter (name, MAC, Classic or BLE, ELM version), **Search for
   adapters** with signal strength, a **Use** button for each result, and **Forget** to go back to
-  auto-search. It also shows how many standard values the ECU reports, and a probe that sends one
+  auto-search. It also shows how many standard values the ECU reports, a **data-ID scanner** that
+  asks the ECU about a whole range of mode-22 IDs in the background and lists everything that
+  answers (how you find your car's soot and regen values - see below), and a probe that sends one
   read request and decodes the reply byte by byte. **Save as sensor** turns a reply into a
   sensor.
 
@@ -129,7 +159,7 @@ Entries marked **Unverified** are community reports for EA288/EDC17. Check them 
 pip install Pillow
 python -m dashpi run --sim --display png            # phone app on http://localhost:8080, frame in preview.png
 python -m dashpi run --sim --sim-at 250 --display png --once   # one frame mid-regen
-python -m unittest                                 # 21 tests, includes the HTTP API and SSE
+python -m unittest                                 # 37 tests, includes the HTTP API, SSE and the scanner
 ```
 
 The simulator runs a 300 s loop: soot climbs from 6 to 18 g, then a 60 s regen burns it off.
@@ -175,28 +205,46 @@ scans through a queue, so polling and probing never interleave on the link.
 
 Icons: `temp battery dpf flame gauge oil link warn engine road air`.
 
-## VAG DPF values: verify them first
+## Soot and regen data IDs: find them on your car
 
-There is no published, verified list of DPF data IDs for the CUSB. Owner reports for EA288/EDC17
-engines give `22114F` as calculated soot mass (`(A*256+B)/100` g), `22208C` / `22208B` as
-measured soot mass, and `22207D` as regen duration, all on header `7E0`
+Standard OBD-II (mode `01`) covers temperatures, pressures, engine and electrical values on every
+car, and dashpi skips whatever the ECU says it lacks. Soot mass and regeneration state are
+manufacturer-specific UDS data IDs (mode `22`) instead, and no public verified list exists for
+most cars. So dashpi ships community-reported values for VAG EA288/EDC17 and, more importantly,
+can discover what your own car answers:
+
+1. Ignition on. On the phone, open **Car > Scan for data IDs** and scan a range - the two VAG
+   presets are a good start on any VAG diesel. Scanning runs between normal polls and takes a few
+   minutes for a full 256-ID range; everything that answers is listed with its raw bytes.
+2. Each hit shows the first two bytes interpreted three ways (raw, /10, /100). Tap the
+   interpretation that matches what VCDS, OBDeleven or a scan tool shows for the same value - the
+   tap saves it as a sensor with that scaling. Marked **Unverified** until you confirm it.
+3. Narrow the search before scanning wide ranges: owner forums for your car usually name a few
+   candidate IDs. Scan a small window around them. For non-VAG cars this is the way in - any
+   read-only `22xxxx` range is accepted.
+4. Over SSH, `python -m dashpi probe 221100-11FF` does the same in a terminal and prints every ID
+   that answers.
+
+What is known for VAG EA288/EDC17 (CUSB included), from owner reports that disagree on scaling
 ([t6forum](https://www.t6forum.com/threads/vw-t6-custom-pid-codes-for-dpf.33964/),
-[audiownersclub](https://www.audiownersclub.com/forums/topic/31633-extended-diagnostic-pids/)). Those
-posts disagree on scaling. The shipped config uses `22114F` and marks it unverified. Before you
-trust it:
+[audiownersclub](https://www.audiownersclub.com/forums/topic/31633-extended-diagnostic-pids/)):
+`22114F` calculated soot mass, `22208C` / `22208B` measured soot mass (all `(A*256+B)/100` g,
+header `7E0`), `22207D` regen duration. The shipped config uses `22114F` and marks it unverified.
+Verify against a scan tool before trusting it.
 
-1. Ignition on. On the phone, open **Car** and tap *Soot calc (VAG)*, *Soot meas (VAG)* and *Soot
-   alt (VAG)*.
-2. Compare with the measured values in VCDS or OBDeleven. Adjust the scale until they match.
-3. To scan for more IDs (regen status, km since last regen, differential pressure), run
-   `python -m dashpi probe 221100-11FF` over SSH. It prints every ID that answers.
-4. Set the soot sensor's **Bar full at** to the load at which your ECU starts a regen. The
-   default of 20 g is a placeholder.
-5. If you find a regen-status ID, add it as a sensor and pick it under **Regeneration
-   detection**. Until then, a regen is inferred from DPF temperature above 500 °C.
+Once soot works:
 
-DPF temperature uses standard PID `017C`. If your ECU does not answer it, switch to exhaust temp
-`0178` from the library. The `017A` pressure scaling is not verified either.
+- **Regeneration detection:** if you find a real regen-status ID, pick it under **Regeneration
+  detection** and you are done. Otherwise detection falls back to DPF temperature: a regen starts
+  at **Regeneration at or above** (default 500 °C - active regens run 550-650 °C, temperatures
+  normal driving never reaches at the DPF inlet) and is held until the temperature drops below
+  **Ends below** (default 50 °C lower). The hysteresis band keeps a borderline reading from
+  flipping the state back and forth and splitting one regen into several.
+- **Bar full at:** leave the placeholder alone for the first weeks. The statistics learn the soot
+  load at which your ECU actually starts regenerating (the `stat_start_g` sensor) - then set the
+  bar to that.
+- DPF temperature uses standard PID `017C`. If your ECU does not answer it, switch to exhaust
+  temp `0178` from the library. The `017A` pressure scaling is not verified either.
 
 ## Panel model
 

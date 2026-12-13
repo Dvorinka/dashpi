@@ -2,11 +2,21 @@
 
 import importlib
 import logging
+import pkgutil
 import time
 
 from PIL import Image
 
 log = logging.getLogger(__name__)
+
+
+def epd_modules() -> list[str]:
+    """Driver modules inside the installed waveshare_epd package, for error messages."""
+    try:
+        import waveshare_epd
+    except ImportError:
+        return []
+    return sorted(m.name for m in pkgutil.iter_modules(waveshare_epd.__path__) if m.name.startswith("epd"))
 
 
 class PngDisplay:
@@ -29,7 +39,13 @@ class EpdDisplay:
     def __init__(self, module: str, full_every: int = 60, full_s: float = 600, rotate: int = 0):
         if rotate not in (0, 180):
             raise ValueError("display.rotate must be 0 or 180 (90/270 would change the layout size)")
-        mod = importlib.import_module(f"waveshare_epd.{module}")
+        try:
+            mod = importlib.import_module(f"waveshare_epd.{module}")
+        except ImportError as e:
+            have = ", ".join(epd_modules()) or "none - the waveshare_epd package is not installed"
+            raise ImportError(
+                f"no e-paper driver {module!r}. Check the label on the panel and set display.epd_module "
+                f"to one of: {have}") from e
         self.epd = mod.EPD()
         self.full_every, self.full_s, self.rotate = max(1, full_every), full_s, rotate
         self.count, self.last_full = 0, 0.0

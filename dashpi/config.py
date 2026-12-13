@@ -39,6 +39,30 @@ def valid_cmd(cmd: str, at_allowed: set[str]) -> bool:
     return bool(READ_CMD.fullmatch(cmd)) or cmd in at_allowed
 
 
+def expand(arg: str) -> list[str]:
+    """'221100-1110' -> 221100..221110. The range end may drop the shared prefix."""
+    if "-" not in arg:
+        return [arg.upper()]
+    a, b = arg.upper().split("-")
+    b = a[: len(a) - len(b)] + b
+    return [f"{i:0{len(a)}X}" for i in range(int(a, 16), int(b, 16) + 1)]
+
+
+SCAN_MAX_IDS = 256
+
+
+def scan_cmds(rng: str) -> list[str]:
+    """Expand and validate a scan range. Read-only single-frame requests, capped so a scan always ends."""
+    if not isinstance(rng, str) or len(rng) > 24 or not re.fullmatch(r"[0-9A-Fa-f]{4,6}(-[0-9A-Fa-f]{1,6})?", rng.strip()):
+        raise ValueError("range must look like 221100-11FF")
+    cmds = expand(rng.strip())
+    if len(cmds) > SCAN_MAX_IDS:
+        raise ValueError(f"at most {SCAN_MAX_IDS} IDs per scan")
+    if not all(valid_cmd(c, set()) and len(c) in (4, 6) for c in cmds):
+        raise ValueError("scans are read-only: 01xx or 22xxxx IDs")
+    return cmds
+
+
 def _num(d: dict, key: str, default, lo: float, hi: float, where: str):
     v = d.get(key, default)
     if v is None and default is None:
@@ -137,7 +161,8 @@ def validate(cfg: dict) -> dict:
 
     regen = cfg.setdefault("regen", {})
     _num(regen, "temp_c", 500, 100, 1000, "regen")
-    for key in ("pid", "temp_pid"):
+    _num(regen, "temp_off_c", None, 50, 1000, "regen")
+    for key in ("pid", "temp_pid", "soot_pid"):
         if regen.get(key) and regen[key] not in enabled:
             regen[key] = ""  # a switched-off sensor simply stops feeding regen detection
 

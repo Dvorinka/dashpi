@@ -82,13 +82,25 @@ def is_alert(pid: dict, value: float | None) -> bool:
     return (hi is not None and value > hi) or (lo is not None and value < lo)
 
 
-def regen_active(values: dict, rule: dict) -> bool:
-    """Prefer a real regen-status sensor; otherwise infer from DPF temperature (active regen runs ~550-650 °C)."""
+def regen_active(values: dict, rule: dict, prev: bool = False) -> bool:
+    """Prefer a real regen-status sensor; otherwise infer from DPF temperature (active regen runs ~550-650 °C).
+
+    Temperature inference uses hysteresis: the regen starts at temp_c and is held until the temperature
+    drops below temp_off_c (default: 50 °C lower). Without it, a borderline temperature would flap the
+    state and split one regen into several. `prev` is the previous inference; callers that only draw a
+    single frame can leave it False.
+    """
     flag = values.get(rule.get("pid") or "")
     if flag is not None:
         return flag > 0
     temp = values.get(rule.get("temp_pid") or "")
-    return temp is not None and temp >= rule.get("temp_c", 500)
+    if temp is None:
+        return False
+    on = rule.get("temp_c", 500)
+    off = rule.get("temp_off_c")
+    if off is None or off >= on:
+        off = on - 50
+    return temp >= (off if prev else on)
 
 
 def title_of(screen: dict, pid: dict) -> str:
@@ -306,7 +318,7 @@ def _offline(d, W, H, snap, cfg, text):
         d.text((W / 2, H * 0.83), line, font=fit(d, line, W - 12, H * 0.16, round(H * 0.16)), fill=BLACK, anchor="mm")
 
 
-def render(snap: dict, cfg: dict, size: tuple[int, int], screen: int = 0) -> Image.Image:
+def render(snap: dict, cfg: dict, size: tuple[int, int], screen: int = 0, regen: bool | None = None) -> Image.Image:
     W, H = size
     img = Image.new("1", size, WHITE)
     d = ImageDraw.Draw(img)
@@ -315,6 +327,7 @@ def render(snap: dict, cfg: dict, size: tuple[int, int], screen: int = 0) -> Ima
         _offline(d, W, H, snap, cfg, text)
         return img
     sc = cfg["screens"][screen % len(cfg["screens"])]
-    regen = regen_active(snap["values"], cfg.get("regen", {}))
+    if regen is None:  # standalone rendering (tests, previews); the main loop passes its hysteresis state
+        regen = regen_active(snap["values"], cfg.get("regen", {}))
     (_focus if sc["type"] == "focus" else _tiles)(d, W, H, snap, cfg, sc, regen, text)
     return img

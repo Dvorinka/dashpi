@@ -79,7 +79,15 @@ class Simulator:
         self.link = type("SimLink", (), {"kind": "ble"})()
 
     def configure(self, pids: list[dict]) -> None:
-        self.pids = {p["cmd"].upper(): p for p in pids}
+        # A DID is a property of the car: when several sensors share one request (a user duplicates
+        # one, or a scan-save copies it), the entry whose value the sim can generate must win,
+        # otherwise the pretend ECU would go silent just because a sensor was renamed.
+        self.pids = {}
+        for p in pids:
+            cmd = p["cmd"].upper()
+            cur_known = cmd in self.pids and value(self.pids[cmd]["name"], 0) is not None
+            if cmd not in self.pids or (value(p["name"], 0) is not None and not cur_known):
+                self.pids[cmd] = p
 
     def _t(self) -> float:
         return time.monotonic() - self.t0

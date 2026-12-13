@@ -10,7 +10,7 @@ import logging
 import sys
 
 from . import bt
-from .config import PROBE_AT, load_config, valid_cmd
+from .config import PROBE_AT, expand, load_config, valid_cmd
 from .elm327 import EcuOffline, Elm327
 
 log = logging.getLogger("dashpi")
@@ -25,15 +25,6 @@ def make_display(cfg: dict, backend: str):
     from .display import PngDisplay
 
     return PngDisplay(d.get("png_path", "preview.png"), (d.get("width", 250), d.get("height", 122)))
-
-
-def expand(arg: str) -> list[str]:
-    """'221100-1110' -> 221100..221110. The range end may drop the shared prefix."""
-    if "-" not in arg:
-        return [arg.upper()]
-    a, b = arg.upper().split("-")
-    b = a[: len(a) - len(b)] + b
-    return [f"{i:0{len(a)}X}" for i in range(int(a, 16), int(b, 16) + 1)]
 
 
 def scan() -> int:
