@@ -167,6 +167,17 @@
           ]
         },
         {
+          "cmd": "2211B2",
+          "length": 2,
+          "scale": 0.1,
+          "offset": -273.1,
+          "range": [
+            -40,
+            900
+          ],
+          "session": "ext"
+        },
+        {
           "cmd": "0178",
           "start": 1,
           "length": 2,

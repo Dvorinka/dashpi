@@ -126,11 +126,46 @@ def _str(d: dict, key: str, max_len: int, where: str) -> str:
     return v
 
 
-def _names(d: dict, key: str, lo: int, hi: int, where: str) -> list:
+def _slot(v, enabled: set, where: str) -> dict:
+    """One screen slot: a sensor name, optionally with per-slot display overrides.
+
+    Plain strings normalize to {"pid": name}. Overrides: label (short text), decimals,
+    unit (display-only; the raw value is shown unconverted), bar (show fill bar), icon.
+    """
+    if isinstance(v, str):
+        v = {"pid": v}
+    if not isinstance(v, dict):
+        raise ValueError(f"{where}: each slot must be a sensor name or an object with pid")
+    name = v.get("pid")
+    if not isinstance(name, str) or name not in enabled:
+        raise ValueError(f"{where} shows {name!r}, which is unknown or switched off")
+    out = {"pid": name}
+    if "label" in v:
+        out["label"] = _str(v, "label", 16, where)
+    if "unit" in v:
+        out["unit"] = _str(v, "unit", 8, where)
+    if "icon" in v:
+        if v["icon"] not in ("", *ICONS):
+            raise ValueError(f"{where}: unknown icon {v['icon']!r}")
+        out["icon"] = v["icon"]
+    for key, lo, hi in (("decimals", 0, 3),):
+        if key in v:
+            out[key] = _num(v, key, v[key], lo, hi, where)
+    if "bar" in v:
+        if not isinstance(v["bar"], bool):
+            raise ValueError(f"{where}: bar must be true or false")
+        out["bar"] = v["bar"]
+    return out
+
+
+def _slots(d: dict, key: str, lo: int, hi: int, enabled: set, where: str) -> list:
     v = d.get(key, [])
-    if not isinstance(v, list) or not lo <= len(v) <= hi or not all(isinstance(x, str) for x in v):
+    if not isinstance(v, list):
         raise ValueError(f"{where}: {key} needs {lo}..{hi} sensors")
-    return v
+    out = [_slot(x, enabled, where) for x in v if x not in ("", None)]
+    if not lo <= len(out) <= hi:
+        raise ValueError(f"{where}: {key} needs {lo}..{hi} sensors")
+    return out
 
 
 def _range(v, where: str) -> list:
@@ -218,18 +253,22 @@ def validate_pid(p: dict) -> dict:
 
 def validate_screen(s: dict, i: int, enabled: set[str]) -> dict:
     where = f"screen {i + 1}"
-    if not isinstance(s, dict) or s.get("type") not in ("focus", "tiles"):
-        raise ValueError(f"{where}: type must be focus or tiles")
+    if not isinstance(s, dict) or s.get("type") not in ("focus", "tiles", "list"):
+        raise ValueError(f"{where}: type must be focus, tiles or list")
     _str(s, "title", 24, where)
+    for key in ("invert", "bar", "labels"):
+        if key in s and not isinstance(s[key], bool):
+            raise ValueError(f"{where}: {key} must be true or false")
     if s["type"] == "focus":
-        names = [s.get("pid")] + _names(s, "sub", 0, 3, where)
+        s["pid"] = _slot(s.get("pid"), enabled, where)
+        s["sub"] = _slots(s, "sub", 0, 3, enabled, where)
+    elif s["type"] == "list":
+        s["rows"] = _slots(s, "rows", 1, 6, enabled, where)
     else:
-        names = _names(s, "main", 1, 3, where) + _names(s, "bottom", 0, 4, where)
+        s["main"] = _slots(s, "main", 1, 3, enabled, where)
+        s["bottom"] = _slots(s, "bottom", 0, 4, enabled, where)
         if s.get("top_right"):
-            names.append(s["top_right"])
-    for name in names:
-        if name not in enabled:
-            raise ValueError(f"{where} shows {name!r}, which is unknown or switched off")
+            s["top_right"] = _slot(s["top_right"], enabled, where)
     return s
 
 

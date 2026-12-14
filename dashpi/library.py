@@ -16,6 +16,7 @@ _C_208C = {"cmd": "22208C", "length": 2, "scale": 0.01, "range": [-10, 80]}
 _C_114E = {"cmd": "22114E", "session": "ext", "length": 2, "scale": 0.01, "range": [-10, 80]}
 _C_017C = {"cmd": "017C", "start": 1, "length": 2, "scale": 0.1, "offset": -40, "range": [-40, 900]}
 _C_11B2 = {"cmd": "2211B2", "length": 2, "scale": 0.1, "offset": -273.1, "range": [-40, 900]}
+_C_11B2X = {"cmd": "2211B2", "session": "ext", "length": 2, "scale": 0.1, "offset": -273.1, "range": [-40, 900]}
 _C_0178 = {"cmd": "0178", "start": 1, "length": 2, "scale": 0.1, "offset": -40, "range": [-40, 900]}
 _C_0179 = {"cmd": "0179", "start": 1, "length": 2, "scale": 0.1, "offset": -40, "range": [-40, 900]}
 _C_1ABA = {"cmd": "221ABA", "length": 2, "scale": 0.1, "range": [0, 100000]}
@@ -29,7 +30,7 @@ ENGINE_PROFILES = {
         "sensors": {
             "soot_calc": [_C_2609, _C_208B, _C_114F],
             "soot_meas": [_C_1ABE, _C_208C, _C_114E],
-            "dpf_temp": [_C_017C, _C_11B2, _C_0178],
+            "dpf_temp": [_C_017C, _C_11B2, _C_11B2X, _C_0178],
             "km_since_regen": [_C_1ABA, _C_208D, _C_1156],
         },
     },
@@ -39,7 +40,7 @@ ENGINE_PROFILES = {
         "sensors": {
             "soot_calc": [_C_114F, _C_2609],
             "soot_meas": [_C_114E, _C_1ABE],
-            "dpf_temp": [_C_11B2, _C_017C, _C_0178],
+            "dpf_temp": [_C_11B2, _C_11B2X, _C_017C, _C_0178],
             "km_since_regen": [_C_1156, _C_1ABA],
         },
     },
@@ -49,7 +50,7 @@ ENGINE_PROFILES = {
         "sensors": {
             "soot_calc": [_C_2609, _C_114F],
             "soot_meas": [_C_1ABE, _C_114E],
-            "dpf_temp": [_C_11B2, _C_017C, _C_0178],
+            "dpf_temp": [_C_11B2, _C_11B2X, _C_017C, _C_0178],
             "km_since_regen": [_C_1ABA, _C_1156],
         },
     },

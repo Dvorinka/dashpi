@@ -78,8 +78,35 @@ def convert(value: float | None, unit: str, units: dict) -> tuple[float | None, 
 
 
 def fmt(pid: dict, value: float | None, units: dict) -> tuple[str, str]:
-    value, unit = convert(value, pid.get("unit", ""), units)
+    if pid.get("_unit_override"):  # per-slot unit: show the raw value in that unit, no conversion
+        unit = pid.get("unit", "")
+    else:
+        value, unit = convert(value, pid.get("unit", ""), units)
     return ("--" if value is None else f"{value:.{pid.get('decimals', 0)}f}"), unit
+
+
+def _slot_pid(slot) -> str:
+    return slot["pid"] if isinstance(slot, dict) else slot
+
+
+def _eff(pid: dict, slot) -> dict:
+    """Sensor dict with a slot's display overrides applied (decimals/unit/label/bar/icon)."""
+    if not isinstance(slot, dict):
+        return pid
+    eff = dict(pid)
+    if "decimals" in slot:
+        eff["decimals"] = slot["decimals"]
+    if "unit" in slot:
+        eff["_unit_override"] = slot["unit"] != pid.get("unit", "")
+        eff["unit"] = slot["unit"]
+    if "label" in slot:
+        eff["label"] = slot["label"]
+        eff["labels"] = {}
+    if "icon" in slot:
+        eff["icon"] = slot["icon"]
+    if "bar" in slot:
+        eff["bar"] = slot["bar"]
+    return eff
 
 
 def is_alert(pid: dict, value: float | None) -> bool:
@@ -176,7 +203,7 @@ def _fit_sub_fonts(d, items, start_s: int, max_w: float):
 def _focus(d, W, H, snap, cfg, screen, regen, text, lang):
     pids = {p["name"]: p for p in cfg["pids"]}
     units, values = cfg.get("units", {}), snap["values"]
-    pid = pids[screen["pid"]]
+    pid = _eff(pids[_slot_pid(screen["pid"])], screen["pid"])
     v = values.get(pid["name"])
     short = min(W, H)
     pad = max(3, round(short * 0.03))
@@ -199,7 +226,7 @@ def _focus(d, W, H, snap, cfg, screen, regen, text, lang):
 
     # Bottom strip: regen notice, or the secondary values
     portrait = H > W
-    sub = [pids[n] for n in screen.get("sub", [])]
+    sub = [_eff(pids[_slot_pid(s)], s) for s in screen.get("sub", [])]
     if portrait and sub and not regen:
         sh = round(H * 0.11) * len(sub)  # one row per value in portrait
     else:
@@ -246,7 +273,7 @@ def _focus(d, W, H, snap, cfg, screen, regen, text, lang):
 
     # Fill bar toward the regen point
     bottom = H - sh - pad - (2 if sh else 0)
-    if pid.get("bar_max"):
+    if pid.get("bar_max") and screen.get("bar", True) and pid.get("bar", True):
         bh = max(7, round(min(W, H) * 0.085))  # smaller dimension: same thickness in any orientation
         frac = _frac(pid, v)
         pct = "--" if v is None else f"{frac * 100:.0f}%"
@@ -274,7 +301,7 @@ def _focus(d, W, H, snap, cfg, screen, regen, text, lang):
 # ---------------------------------------------------------------- tiles screen
 
 
-def _hero(d, box, pid, value, units, lang):
+def _hero(d, box, pid, value, units, lang, show_label=True, show_bar=True):
     x0, y0, x1, y1 = box
     h = y1 - y0
     alert = is_alert(pid, value)
@@ -282,14 +309,15 @@ def _hero(d, box, pid, value, units, lang):
     if alert:
         d.rectangle(box, fill=BLACK)
     pad = max(3, round(h * 0.07))
-    lab = max(9, round(h * 0.19))
-    lx = x0 + pad + 1
-    if pid.get("icon"):
-        draw_icon(d, pid["icon"], lx, y0 + pad, lab, fg)
-        lx += lab + 3
-    d.text((lx, y0 + pad + lab / 2), sensor_label(pid, lang).upper(), font=font(lab), fill=fg, anchor="lm")
+    lab = max(9, round(h * 0.19)) if show_label else 0
+    if show_label:
+        lx = x0 + pad + 1
+        if pid.get("icon"):
+            draw_icon(d, pid["icon"], lx, y0 + pad, lab, fg)
+            lx += lab + 3
+        d.text((lx, y0 + pad + lab / 2), sensor_label(pid, lang).upper(), font=font(lab), fill=fg, anchor="lm")
     bottom = y1 - pad
-    if pid.get("bar_max"):
+    if pid.get("bar_max") and show_bar and pid.get("bar", True):
         bh = max(6, round(h * 0.13))
         frac = _frac(pid, value)
         d.text((x1 - pad - 1, y0 + pad + lab / 2), "--" if value is None else f"{frac * 100:.0f}%",
@@ -301,7 +329,7 @@ def _hero(d, box, pid, value, units, lang):
     _value(d, area, t, u, fg, start=round((area[3] - area[1]) * 1.35))
 
 
-def _compact(d, box, pid, value, units, lang):
+def _compact(d, box, pid, value, units, lang, show_label=True, show_bar=True):
     """Bottom-row cell: a tiny icon+unit annotation on top, the number alone below.
 
     Horizontal icon+number+unit layouts strangle the digits in narrow cells ("11.0 min"
@@ -316,16 +344,16 @@ def _compact(d, box, pid, value, units, lang):
     if alert:
         d.rectangle(box, fill=BLACK)
     pad = max(2, round(h * 0.08))
-    ah = round(h * 0.3)  # annotation row height
+    ah = round(h * 0.3) if show_label else 2  # annotation row height (collapsed when labels off)
     t, u = fmt(pid, value, units)
-    note = u or sensor_label(pid, lang).upper()
+    note = u or (sensor_label(pid, lang).upper() if show_label else "")
     s = ah - 2
-    iw = s + 2 if pid.get("icon") else 0
+    iw = s + 2 if (pid.get("icon") and show_label) else 0
     nf = fit(d, note, w - iw - 2 * pad, ah, round(ah * 0.9)) if note else font(7)
     nw = d.textlength(note, font=nf) if note else 0
     total = iw + nw
     ax = x0 + (w - total) / 2  # centred annotation: icon then unit/label, one row
-    if pid.get("icon"):
+    if pid.get("icon") and show_label:
         draw_icon(d, pid["icon"], ax, y0 + pad + 1, s, fg)
         ax += s + 2
     if note:
@@ -344,10 +372,11 @@ def _tiles(d, W, H, snap, cfg, screen, regen, text, lang):
         msg = text["regen_bar"]
         d.text((s + 10, bar / 2), msg, font=fit(d, msg, W - s - 16, s, s), fill=WHITE, anchor="lm")
     else:
-        right = screen.get("top_right")
+        right_slot = screen.get("top_right")
+        right = _slot_pid(right_slot) if right_slot else ""
         rt = ""
         if right in pids:
-            t, u = fmt(pids[right], values.get(right), units)
+            t, u = fmt(_eff(pids[right], right_slot), values.get(right), units)
             rt = t + u
         # narrow panels: shrink until status left + value right + icons all fit without touching
         while s > 7:
@@ -363,18 +392,25 @@ def _tiles(d, W, H, snap, cfg, screen, regen, text, lang):
         if rt:
             tw = d.textlength(rt, font=font(s))
             d.text((W - 4, bar / 2), rt, font=font(s), fill=WHITE, anchor="rm")
-            icon = "warn" if is_alert(pids[right], values.get(right)) else pids[right].get("icon", "")
+            icon = "warn" if is_alert(_eff(pids[right], right_slot), values.get(right)) else _eff(pids[right], right_slot).get("icon", "")
             draw_icon(d, icon, W - 8 - tw - s, iy, s, WHITE)
 
     bottom_row = screen.get("bottom", [])
+    show_label, show_bar = screen.get("labels", True), screen.get("bar", True)
+
+    def cell_for(slot):
+        name = _slot_pid(slot)
+        return _eff(pids[name], slot), values.get(name)
+
     if H > W:  # portrait: every cell gets a full-width row; columns cannot fit the narrow panel
         rows = len(screen["main"]) + len(bottom_row)
         rh = (H - bar) / rows
         i = 0
-        for names, cell in ((screen["main"], _hero), (bottom_row, _compact)):
-            for name in names:
+        for slots, cell in ((screen["main"], _hero), (bottom_row, _compact)):
+            for slot in slots:
                 y0, y1 = round(bar + i * rh), round(bar + (i + 1) * rh)
-                cell(d, (0, y0, W, y1), pids[name], values.get(name), units, lang)
+                eff, v = cell_for(slot)
+                cell(d, (0, y0, W, y1), eff, v, units, lang, show_label, show_bar)
                 if i:
                     d.line((0, y0, W, y0), fill=BLACK, width=2)
                 i += 1
@@ -382,13 +418,76 @@ def _tiles(d, W, H, snap, cfg, screen, regen, text, lang):
         split = H - round(H * 0.3) if bottom_row else H
         for row, (top, bot), cell in ((screen["main"], (bar, split), _hero), (bottom_row, (split, H), _compact)):
             n = len(row)
-            for i, name in enumerate(row):
+            for i, slot in enumerate(row):
                 x0, x1 = round(i * W / n), round((i + 1) * W / n)
-                cell(d, (x0, top, x1, bot), pids[name], values.get(name), units, lang)
+                eff, v = cell_for(slot)
+                cell(d, (x0, top, x1, bot), eff, v, units, lang, show_label, show_bar)
                 if i:
                     d.line((x0, top, x0, bot), fill=BLACK, width=2)
         if bottom_row:
             d.line((0, split, W, split), fill=BLACK, width=2)
+
+
+# ---------------------------------------------------------------- list screen
+
+
+def _list(d, W, H, snap, cfg, screen, regen, text, lang):
+    """One sensor per row: label left, value right, optional fill bar under the value.
+
+    Works identically in portrait and landscape (rows stack vertically), so it is the
+    densest glanceable layout on the tall 122x250 mounting.
+    """
+    pids = {p["name"]: p for p in cfg["pids"]}
+    units, values = cfg.get("units", {}), snap["values"]
+    bar = round(min(W, H) * (0.2 if regen else 0.15))
+    s = round(bar * 0.66)
+    d.rectangle((0, 0, W - 1, bar - 1), fill=BLACK)
+    if regen:
+        draw_icon(d, "flame", 4, round((bar - s) / 2), s, WHITE)
+        msg = text["regen_bar"]
+        d.text((s + 10, bar / 2), msg, font=fit(d, msg, W - s - 16, s, s), fill=WHITE, anchor="lm")
+    else:
+        d.text((4, bar / 2), snap["status"], font=font(s), fill=WHITE, anchor="lm")
+        title = screen.get("title") or ""
+        if title:
+            d.text((W - 4, bar / 2), title.upper(), font=fit(d, title, W * 0.5, s, s, mono=True), fill=WHITE, anchor="rm")
+    rows = screen.get("rows", [])
+    rh = (H - bar) / max(1, len(rows))
+    pad = max(4, round(min(W, H) * 0.04))
+    show_label = screen.get("labels", True)
+    for i, slot in enumerate(rows):
+        eff = _eff(pids[_slot_pid(slot)], slot)
+        v = values.get(eff["name"])
+        y0, y1 = round(bar + i * rh), round(bar + (i + 1) * rh)
+        alert = is_alert(eff, v)
+        fg = WHITE if alert else BLACK
+        if alert:
+            d.rectangle((0, y0, W - 1, y1 - 1), fill=BLACK)
+        has_bar = bool(eff.get("bar_max")) and screen.get("bar", True) and eff.get("bar", True)
+        lab_h = round((y1 - y0) * (0.62 if has_bar else 1.0))
+        t, u = fmt(eff, v, units)
+        uf = font(max(8, round(lab_h * 0.4)))
+        uw = d.textlength(u, font=uf) + 2 if u else 0
+        vf = fit(d, t, W * 0.55, lab_h, round(lab_h * 0.95), mono=True)
+        vw = d.textlength(t, font=vf)
+        mid = y0 + lab_h / 2
+        d.text((W - pad, mid), t, font=vf, fill=fg, anchor="rm")
+        if u:
+            d.text((W - pad - vw - 2, mid), u, font=uf, fill=fg, anchor="rm")
+        if show_label:
+            lx = pad * 2
+            if eff.get("icon"):
+                iw = round(lab_h * 0.55)
+                draw_icon(d, eff["icon"], lx, round(mid - iw / 2), iw, fg)
+                lx += iw + 4
+            lab = sensor_label(eff, lang).upper()
+            lf = fit(d, lab, W - pad - vw - uw - lx - 6, lab_h, round(lab_h * 0.42), mono=True)
+            d.text((lx, mid), lab, font=lf, fill=fg, anchor="lm")
+        if has_bar:
+            bh = max(5, round((y1 - y0) * 0.16))
+            _bar(d, (pad * 2, y1 - bh - 2, W - pad * 2, y1 - 2), _frac(eff, v), fg)
+        if i:
+            d.line((0, y0, W, y0), fill=BLACK, width=2)
 
 
 # ---------------------------------------------------------------- offline card
@@ -398,7 +497,12 @@ def _offline(d, W, H, snap, cfg, text, lang):
     icon, title, sub = text[snap["status"]]
     pids = {p["name"]: p for p in cfg["pids"]}
     first = cfg["screens"][0]
-    names = [first["pid"]] if first["type"] == "focus" else first["main"][:2]
+    if first["type"] == "focus":
+        names = [_slot_pid(first["pid"])]
+    elif first["type"] == "list":
+        names = [_slot_pid(s) for s in first.get("rows", [])[:2]]
+    else:
+        names = [_slot_pid(s) for s in first.get("main", [])[:2]]
     if temp := cfg.get("regen", {}).get("temp_pid"):
         names.append(temp)
     parts = []
@@ -469,5 +573,7 @@ def render(snap: dict, cfg: dict, size: tuple[int, int], screen: int = 0, regen:
         sc = cfg["screens"][screen % len(cfg["screens"])]
         if regen is None:  # standalone rendering (tests, previews); the main loop passes its hysteresis state
             regen = regen_active(snap["values"], cfg.get("regen", {}))
-        (_focus if sc["type"] == "focus" else _tiles)(d, W, H, snap, cfg, sc, regen, text, lang)
+        {"focus": _focus, "tiles": _tiles, "list": _list}[sc["type"]](d, W, H, snap, cfg, sc, regen, text, lang)
+        if sc.get("invert"):
+            img = ImageChops.invert(img)
     return ImageChops.invert(img) if cfg["display"].get("invert", False) else img

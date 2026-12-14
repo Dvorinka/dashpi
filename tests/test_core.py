@@ -859,8 +859,8 @@ class VirtualSensor(unittest.TestCase):
         c = cfg()
         stats = c["screens"][-1]
         self.assertEqual(stats["type"], "tiles")
-        for name in (*stats["main"], *stats["bottom"]):
-            self.assertTrue(name.startswith("stat_"))
+        for slot in (*stats["main"], *stats["bottom"]):
+            self.assertTrue(slot["pid"].startswith("stat_"))
 
 
 class ConfigFallback(unittest.TestCase):
@@ -1513,6 +1513,93 @@ class Enhancements(unittest.TestCase):
         soot = next(p for p in merged["pids"] if p["name"] == "soot_calc")
         self.assertEqual(soot["candidates"][0]["cmd"], "222609")  # refreshed from seed
         validate(merged)  # raises if the merge produced an invalid config
+
+
+class ScreenCustomization(unittest.TestCase):
+    def test_slots_normalize_and_validate(self):
+        c = cfg()
+        c["screens"] = [
+            {"type": "list", "title": "DPF", "invert": True, "rows": [
+                "soot_calc",
+                {"pid": "coolant", "decimals": 1, "unit": "°F", "label": "H2O", "bar": False}]},
+            {"type": "focus", "pid": {"pid": "rpm", "decimals": 0}, "sub": ["battery"]},
+        ]
+        validate(c)
+        self.assertEqual(c["screens"][0]["rows"][0], {"pid": "soot_calc"})
+        self.assertEqual(c["screens"][0]["rows"][1]["unit"], "°F")
+        self.assertEqual(c["screens"][1]["pid"], {"pid": "rpm", "decimals": 0})
+
+        def bad(screen):
+            cc = cfg()
+            cc["screens"] = [screen]
+            with self.assertRaises(ValueError):
+                validate(cc)
+
+        bad({"type": "list", "rows": [{"pid": "ghost"}]})
+        bad({"type": "list", "rows": [{"pid": "coolant", "decimals": 9}]})
+        bad({"type": "list", "rows": [{"pid": "coolant", "bar": "yes"}]})
+        bad({"type": "list", "rows": []})
+        bad({"type": "list", "invert": "yes", "rows": ["coolant"]})
+        bad({"type": "bogus", "rows": ["coolant"]})
+
+    def test_screen_names_handles_objects(self):
+        from dashpi.app import screen_names
+
+        self.assertEqual(screen_names({"type": "list", "rows": ["a", {"pid": "b"}]}), {"a", "b"})
+        self.assertEqual(screen_names({"type": "focus", "pid": {"pid": "a"}, "sub": ["b"]}), {"a", "b"})
+        self.assertEqual(screen_names({"type": "tiles", "main": [{"pid": "a"}], "bottom": [], "top_right": {"pid": "b"}}), {"a", "b"})
+
+    def test_list_layout_and_slot_overrides_render(self):
+        c = cfg()
+        c["screens"] = [{"type": "list", "title": "DPF", "rows": [
+            "soot_calc", {"pid": "coolant", "decimals": 1, "unit": "°F", "label": "H2O"},
+            "dpf_temp", "battery", "rpm"]}]
+        validate(c)
+        snap = {"status": "LIVE", "values": {"soot_calc": 12.3, "coolant": 91.4, "dpf_temp": 480, "battery": 14.1, "rpm": 2100}, "last": {}}
+        for size in ((250, 122), (122, 250)):
+            img = render(snap, c, size, 0, regen=False)
+            self.assertEqual(img.size, size)
+            self.assertEqual(img.getextrema(), (0, 255))  # something actually drawn
+
+    def test_per_screen_invert_flips_pixels(self):
+        c = cfg()
+        values = {"soot_calc": 10.0}
+        snap = {"status": "LIVE", "values": values, "last": {}}
+        c["screens"] = [{"type": "focus", "pid": "soot_calc", "sub": []}]
+        plain = render(snap, c, (250, 122), 0, regen=False)
+        c["screens"][0]["invert"] = True
+        inv = render(snap, c, (250, 122), 0, regen=False)
+        self.assertEqual(plain.tobytes(), ImageChops.invert(inv).tobytes())
+
+    def test_slot_unit_override_skips_conversion(self):
+        from dashpi.render import _eff, fmt
+
+        coolant = next(p for p in cfg()["pids"] if p["name"] == "coolant")
+        eff = _eff(coolant, {"pid": "coolant", "unit": "°F", "decimals": 1})
+        self.assertEqual(fmt(eff, 91.44, {"temperature": "C"}), ("91.4", "°F"))
+        self.assertEqual(fmt(coolant, 91.44, {"temperature": "F"}), ("197", "°F"))  # global conversion still works
+
+    def test_out_of_range_value_treated_as_miss(self):
+        soot = next(p for p in cfg()["pids"] if p["name"] == "soot_calc")
+        calls = {"n": 0}
+
+        class Src:
+            last_raw = ""
+
+            def query(self, _header, cmd, session=None):
+                if cmd == "0100":
+                    return bytes([0x80, 0x00, 0x00, 0x00])
+                calls["n"] += 1
+                return (1850).to_bytes(2, "big") if calls["n"] <= 2 else b"\xff\xff"  # 655.35 g garbage
+
+        poller = Poller(Src(), [soot], "7E0")
+        poller.focus = {"soot_calc"}
+        poller.tick(1.0)  # probe binds 222609 at 18.5 g
+        self.assertAlmostEqual(poller.values["soot_calc"][0], 18.5)
+        before = poller.values["soot_calc"]
+        poller.tick(10.0)  # due again: garbage payload must not overwrite the good value
+        self.assertEqual(poller.values["soot_calc"], before)
+        self.assertEqual(poller.misses["soot_calc"], 1)
 
 
 if __name__ == "__main__":

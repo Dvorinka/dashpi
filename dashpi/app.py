@@ -38,10 +38,19 @@ def sd_notify(msg: str) -> None:
         log.debug("sd_notify: %s", e)
 
 
+def _slot_name(slot) -> str:
+    return slot["pid"] if isinstance(slot, dict) else slot
+
+
 def screen_names(screen: dict) -> set[str]:
     if screen["type"] == "focus":
-        return {screen["pid"], *screen.get("sub", [])}
-    return {*screen["main"], *screen.get("bottom", []), *([screen["top_right"]] if screen.get("top_right") else [])}
+        return {_slot_name(screen["pid"]), *(_slot_name(s) for s in screen.get("sub", []))}
+    if screen["type"] == "list":
+        return {_slot_name(s) for s in screen.get("rows", [])}
+    names = {_slot_name(s) for s in screen.get("main", [])} | {_slot_name(s) for s in screen.get("bottom", [])}
+    if screen.get("top_right"):
+        names.add(_slot_name(screen["top_right"]))
+    return names
 
 
 class App:

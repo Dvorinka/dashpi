@@ -152,6 +152,7 @@ nav button.on { color: var(--text); }
   <div class="hstack">
     <button class="btn" id="add-focus" data-testid="add-focus" data-i18n="add_focus">Add single-value screen</button>
     <button class="btn" id="add-tiles" data-i18n="add_tiles">Add tiles screen</button>
+    <button class="btn" id="add-list" data-i18n="add_list">Add list screen</button>
   </div>
   <h2 data-i18n="switching_h">Switching</h2>
   <div class="card stack" id="switching"></div>
@@ -290,6 +291,17 @@ const I18N = {
     "screens_h": "Screens",
     "add_focus": "Add single-value screen",
     "add_tiles": "Add tiles screen",
+    "add_list": "Add list screen",
+    "type_list": "list",
+    "screen_layout": "Layout",
+    "screen_invert": "Inverted",
+    "screen_bar": "Fill bar",
+    "screen_labels": "Labels",
+    "slot_label": "Slot label",
+    "slot_customize": "Customize slot",
+    "slot_reset": "Reset slot",
+    "list_note": "One sensor per row: label left, big value right. Works in both orientations.",
+    "on": "On",
     "switching_h": "Switching",
     "regen_cfg_h": "Regeneration detection",
     "display_h": "Display",
@@ -475,6 +487,17 @@ const I18N = {
     "screens_h": "Obrazovky",
     "add_focus": "Přidat obrazovku jedné hodnoty",
     "add_tiles": "Přidat dlaždice",
+    "add_list": "Přidat seznam",
+    "type_list": "seznam",
+    "screen_layout": "Rozložení",
+    "screen_invert": "Invertovaná",
+    "screen_bar": "Výplňový proužek",
+    "screen_labels": "Popisky",
+    "slot_label": "Popisek pozice",
+    "slot_customize": "Přizpůsobit pozici",
+    "slot_reset": "Resetovat pozici",
+    "list_note": "Jeden senzor na řádek: popisek vlevo, velká hodnota vpravo. Funguje na výšku i na šířku.",
+    "on": "Zapnuto",
     "switching_h": "Přepínání",
     "regen_cfg_h": "Detekce regenerace",
     "display_h": "Displej",
@@ -876,8 +899,12 @@ function textField(label, obj, key, attrs = {}, onInput = null) {
 }
 
 // ---------- screens ----------
+const slotPid0 = (slot) => (slot && typeof slot === "object" ? slot.pid : slot);
+
 function screenName(s, i) {
-  return `${i + 1}. ` + (s.type === "focus" ? (s.title || labelOf(s.pid)) : `${t("tiles_prefix")}: ` + s.main.map(shortOf).join(", "));
+  if (s.type === "focus") return `${i + 1}. ` + (s.title || labelOf(slotPid0(s.pid)));
+  const slots = s.type === "list" ? s.rows || [] : s.main || [];
+  return `${i + 1}. ` + (s.title || `${t("tiles_prefix")}: ` + slots.map((x) => shortOf(slotPid0(x))).join(", "));
 }
 
 function renderScreenChips() {
@@ -893,29 +920,104 @@ function renderScreenChips() {
   if (forced) $("screen-note").textContent = t("regen_screen_note", { n: draft.display.regen_screen + 1 });
 }
 
+function slotCustomKids(slot, setSlot) {
+  if (!slot || typeof slot !== "object") {
+    return slot ? [h("button", { type: "button", class: "btn", onclick: () => setSlot({ pid: slot }) }, t("slot_customize"))] : [];
+  }
+  return [
+    h("div", { class: "row3" },
+      textField(t("slot_label"), slot, "label", { maxlength: 16, placeholder: slotPid0(slot) }, (v) => { if (!v) delete slot.label; }),
+      numField(t("decimals"), slot, "decimals", { min: 0, max: 3 }, true),
+      textField(t("unit"), slot, "unit", { maxlength: 8, placeholder: t("unit") }, (v) => { if (!v) delete slot.unit; })),
+    h("div", { class: "row" },
+      seg([[true, t("on")], [false, t("off")]], slot.bar !== false, (v) => { slot.bar = v; changed(renderAll); }),
+      h("button", { type: "button", class: "btn", onclick: () => setSlot(slotPid0(slot)) }, t("slot_reset"))),
+  ];
+}
+
 function slotList(list, max, min, onset) {
-  return Array.from({ length: max }, (_, i) =>
-    h("label", { class: "f" }, t("slot", { n: i + 1 }), sensorSelect(list[i] || "", i >= min, (v) => {
-      const next = [...list]; next[i] = v; onset(next.filter(Boolean));
-    })));
+  const put = (next) => onset(next.filter((s) => s && slotPid0(s)));
+  return Array.from({ length: max }, (_, i) => {
+    const slot = list[i];
+    return h("div", { class: "slotwrap" },
+      h("label", { class: "f" }, t("slot", { n: i + 1 }), sensorSelect(slotPid0(slot) || "", i >= min, (v) => {
+        const next = [...list];
+        next[i] = !v ? "" : slot && typeof slot === "object" ? { ...slot, pid: v } : v;
+        put(next);
+      })),
+      ...slotCustomKids(slot, (ns) => { const next = [...list]; next[i] = ns; put(next); changed(renderAll); }));
+  });
+}
+
+function screenSlots(s) {
+  if (s.type === "focus") return [s.pid, ...(s.sub || [])];
+  if (s.type === "list") return s.rows || [];
+  return [...(s.main || []), ...(s.bottom || [])];
+}
+
+function convertScreen(s, type) {
+  const slots = screenSlots(s).filter(Boolean);
+  const keep = {};
+  for (const k of ["title", "invert", "bar", "labels"]) if (k in s) keep[k] = s[k];
+  const topRight = s.top_right;
+  for (const k of Object.keys(s)) delete s[k];
+  Object.assign(s, keep, { type });
+  const first = enabled()[0]?.name || "";
+  if (type === "focus") {
+    s.pid = slots[0] || first;
+    s.sub = slots.slice(1, 4);
+  } else if (type === "list") {
+    s.rows = slots.slice(0, 6);
+    if (!s.rows.length) s.rows = [first];
+  } else {
+    s.main = slots.slice(0, 3);
+    if (!s.main.length) s.main = [first];
+    s.bottom = slots.slice(3, 7);
+    if (topRight) s.top_right = topRight;
+  }
+  changed(renderAll);
 }
 
 function screenCard(s, i) {
   const body = h("div", { class: "body" });
+  const boolSeg = (key, label, dflt) => h("label", { class: "f" }, label,
+    seg([[true, t("on")], [false, t("off")]], s[key] !== undefined ? s[key] : dflt, (v) => {
+      if (v === dflt) delete s[key]; else s[key] = v;
+      changed(renderAll);
+    }));
+  body.append(
+    h("div", { class: "row" },
+      h("label", { class: "f" }, t("screen_layout"),
+        seg([["focus", t("type_focus")], ["tiles", t("type_tiles")], ["list", t("type_list")]], s.type, (v) => convertScreen(s, v))),
+      boolSeg("invert", t("screen_invert"), false),
+      boolSeg("bar", t("screen_bar"), true),
+      boolSeg("labels", t("screen_labels"), true)));
   if (s.type === "focus") {
     s.sub = s.sub || [];
     body.append(
-      h("label", { class: "f" }, t("main_value"), sensorSelect(s.pid, false, (v) => { s.pid = v; changed(renderAll); })),
-      textField(t("screen_title"), s, "title", { maxlength: 24, placeholder: labelOf(s.pid).toUpperCase() }),
+      h("label", { class: "f" }, t("main_value"), sensorSelect(slotPid0(s.pid) || "", false, (v) => {
+        s.pid = s.pid && typeof s.pid === "object" ? { ...s.pid, pid: v } : v; changed(renderAll);
+      })),
+      ...slotCustomKids(s.pid, (ns) => { s.pid = ns; changed(renderAll); }),
+      textField(t("screen_title"), s, "title", { maxlength: 24, placeholder: labelOf(slotPid0(s.pid)).toUpperCase() }),
       h("p", { class: "note" }, t("focus_sub_note")),
-      h("div", { class: "row3" }, slotList(s.sub, 3, 0, (n) => { s.sub = n; changed(renderAll); })));
+      ...slotList(s.sub, 3, 0, (n) => { s.sub = n; changed(renderAll); }));
+  } else if (s.type === "list") {
+    s.rows = s.rows || [];
+    body.append(
+      textField(t("screen_title"), s, "title", { maxlength: 24 }),
+      h("p", { class: "note" }, t("list_note")),
+      ...slotList(s.rows, 6, 1, (n) => { s.rows = n; changed(renderAll); }));
   } else {
     body.append(
       h("p", { class: "note" }, t("big_tiles")),
-      h("div", { class: "row3" }, slotList(s.main, 3, 1, (n) => { s.main = n; changed(renderAll); })),
+      ...slotList(s.main, 3, 1, (n) => { s.main = n; changed(renderAll); }),
       h("p", { class: "note" }, t("small_tiles")),
-      h("div", { class: "row" }, slotList(s.bottom || [], 4, 0, (n) => { s.bottom = n; changed(renderAll); })),
-      h("label", { class: "f" }, t("status_bar_right"), sensorSelect(s.top_right || "", true, (v) => { s.top_right = v; changed(); })));
+      ...slotList(s.bottom || [], 4, 0, (n) => { s.bottom = n; changed(renderAll); }),
+      h("label", { class: "f" }, t("status_bar_right"), sensorSelect(slotPid0(s.top_right) || "", true, (v) => {
+        s.top_right = v && typeof s.top_right === "object" ? { ...s.top_right, pid: v } : v; changed();
+      })),
+      ...slotCustomKids(s.top_right, (ns) => { s.top_right = ns; changed(renderAll); }));
   }
   if (draft.screens.length > 1) body.append(h("button", { type: "button", class: "btn danger", onclick: () => {
     draft.screens.splice(i, 1);
@@ -927,7 +1029,7 @@ function screenCard(s, i) {
   const active = state ? state.screen === i : draft.display.screen === i;
   return h("details", { class: "card item" },
     h("summary", {}, icon(s.type === "focus" ? "dpf" : "gauge"),
-      h("span", { class: "meta" }, h("b", {}, screenName(s, i)), h("code", {}, t(s.type === "focus" ? "type_focus" : "type_tiles"))),
+      h("span", { class: "meta" }, h("b", {}, screenName(s, i)), h("code", {}, t("type_" + s.type))),
       active ? h("span", { class: "badge ok" }, t("on_display")) : null),
     body);
 }
@@ -976,20 +1078,27 @@ function renderScreens() {
 
 function addScreen(type) {
   const first = enabled()[0]?.name;
-  draft.screens.push(type === "focus" ? { type, pid: first, sub: [] } : { type, main: [first], bottom: [] });
+  draft.screens.push(
+    type === "focus" ? { type, pid: first, sub: [] }
+    : type === "list" ? { type, rows: [first] }
+    : { type, main: [first], bottom: [] });
   changed(renderAll);
   $("screens").lastElementChild?.setAttribute("open", "");
 }
 $("add-focus").addEventListener("click", () => addScreen("focus"));
 $("add-tiles").addEventListener("click", () => addScreen("tiles"));
+$("add-list").addEventListener("click", () => addScreen("list"));
 
 // ---------- sensors ----------
 function dropRefs(name) {
+  const keep = (slot) => slotPid0(slot) !== name;
   for (const s of draft.screens) {
-    if (s.main) s.main = s.main.filter((n) => n !== name);
-    if (s.bottom) s.bottom = s.bottom.filter((n) => n !== name);
-    if (s.sub) s.sub = s.sub.filter((n) => n !== name);
-    if (s.top_right === name) s.top_right = "";
+    if (s.main) s.main = s.main.filter(keep);
+    if (s.bottom) s.bottom = s.bottom.filter(keep);
+    if (s.sub) s.sub = s.sub.filter(keep);
+    if (s.rows) s.rows = s.rows.filter(keep);
+    if (slotPid0(s.pid) === name) s.pid = enabled()[0]?.name || "";
+    if (slotPid0(s.top_right) === name) s.top_right = "";
   }
   if (draft.regen.pid === name) draft.regen.pid = "";
   if (draft.regen.temp_pid === name) draft.regen.temp_pid = "";

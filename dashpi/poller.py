@@ -173,6 +173,10 @@ class Poller:
                 continue
             try:
                 v = decode(eff, self._query_eff(eff))
+                rng = eff.get("range")
+                if v is not None and rng is not None and not rng[0] <= v <= rng[1]:
+                    log.debug("%s out of range: %.2f not in %s (raw %s)", name, v, rng, getattr(self.source, "last_raw", ""))
+                    v = None  # garbage payload (0xFFFF-style), treat like a miss
             except EcuOffline as e:
                 if self.ecu_ok is not False:
                     log.info("ECU offline: %s", e)
