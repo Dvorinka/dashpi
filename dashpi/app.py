@@ -335,10 +335,14 @@ class App:
 
     def _draw(self, now: float, force: bool = False) -> None:
         snap = self.poller.snapshot(now, self.link_up, self.sim, self.searching)
-        regen = regen_active(snap["values"], self.cfg.get("regen", {}), prev=self.regen)
+        prev_regen = self.regen
+        regen = regen_active(snap["values"], self.cfg.get("regen", {}), prev=prev_regen)
         self.regen = regen  # hysteresis memory; offline frames evaluate False and reset it, which matches reality
         if snap["status"] in ("LIVE", "SIM"):  # never infer edges from stale or missing data
             rule = self.cfg.get("regen", {})
+            if regen != prev_regen:
+                log.info("DPF regen %s (temp=%s soot=%s)", "STARTED" if regen else "FINISHED",
+                         snap["values"].get(rule.get("temp_pid") or ""), snap["values"].get(rule.get("soot_pid") or ""))
             self.stats.update(now, time.time(), regen, snap["values"].get("speed"),
                               snap["values"].get(rule.get("soot_pid") or ""))
             for n, v in self.stats.sensor_values().items():

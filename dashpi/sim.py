@@ -107,7 +107,7 @@ class Simulator:
         return [Candidate("Vgate iCar Pro (sim)", "AA:BB:CC:00:11:22", "ble", -58, False, True),
                 Candidate("OBDII", "11:22:33:44:55:66", "classic", -71, True, True)]
 
-    def query(self, header: str, cmd: str) -> bytes | str | None:
+    def query(self, header: str, cmd: str, session: str | None = None) -> bytes | str | None:
         if not self.connected or self._dropped():
             self.connected = False
             raise LinkError("sim: link dropped")

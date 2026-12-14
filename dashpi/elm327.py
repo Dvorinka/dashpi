@@ -114,10 +114,29 @@ class Elm327:
             self.link.close()
         self.link = None
 
-    def query(self, header: str, cmd: str, timeout: float | None = None) -> bytes | str | None:
-        """AT commands return the raw text. OBD/UDS commands return the parsed payload or None."""
+    def query(self, header: str, cmd: str, timeout: float | None = None, session: str | None = None) -> bytes | str | None:
+        """AT commands return the raw text. OBD/UDS commands return the parsed payload or None.
+
+        session="ext" wraps the query in an extended diagnostic session (10 03 ... 10 01):
+        several VAG DPF DIDs (e.g. 22114F on EA288) only answer there and get 7F2231 otherwise.
+        """
         if cmd.upper().startswith("AT"):
             return self._cmd(cmd)
+        if session == "ext":
+            try:
+                self._cmd("1003", timeout)
+            except Exception:  # noqa: BLE001 - best effort; the query itself reports real failures
+                log.debug("extended session enter failed", exc_info=True)
+            try:
+                return self._query_plain(header, cmd, timeout)
+            finally:
+                try:
+                    self._cmd("1001", timeout)
+                except Exception:  # noqa: BLE001
+                    pass
+        return self._query_plain(header, cmd, timeout)
+
+    def _query_plain(self, header: str, cmd: str, timeout: float | None = None) -> bytes | str | None:
         self.last_cmd = cmd
         self._set_header(header)
         if self._single_reply and header.upper() != "7DF" and cmd.upper().startswith("01"):

@@ -93,7 +93,42 @@
       "bar_max": 20,
       "warn_above": 18,
       "verify": true,
-      "note": "VAG data ID reported for EA288/EDC17 'soot mass calculated'. Unverified for CUSB: compare with VCDS/OBDeleven in the Car tab. Set 'Bar full at' to the soot load where your ECU starts a regen."
+      "note": "VAG data ID reported for EA288/EDC17 'soot mass calculated'. Unverified for CUSB: compare with VCDS/OBDeleven in the Car tab. Set 'Bar full at' to the soot load where your ECU starts a regen.",
+      "candidates": [
+        {
+          "cmd": "222609",
+          "signed": true,
+          "length": 2,
+          "scale": 0.01,
+          "range": [
+            0,
+            80
+          ]
+        },
+        {
+          "cmd": "22208B",
+          "length": 2,
+          "scale": 0.01,
+          "range": [
+            0,
+            80
+          ]
+        },
+        {
+          "cmd": "22114F",
+          "session": "ext",
+          "length": 2,
+          "scale": 0.01,
+          "range": [
+            0,
+            80
+          ]
+        }
+      ],
+      "range": [
+        0,
+        80
+      ]
     },
     {
       "group": "DPF",
@@ -108,7 +143,45 @@
       "offset": -40,
       "unit": "°C",
       "interval_s": 3,
-      "note": "SAE PID 7C, bank 1 DPF inlet. If unsupported, add 'Exhaust temp' (0178) from the library."
+      "note": "SAE PID 7C, bank 1 DPF inlet. If unsupported, add 'Exhaust temp' (0178) from the library.",
+      "candidates": [
+        {
+          "cmd": "017C",
+          "start": 1,
+          "length": 2,
+          "scale": 0.1,
+          "offset": -40,
+          "range": [
+            -40,
+            900
+          ]
+        },
+        {
+          "cmd": "2211B2",
+          "length": 2,
+          "scale": 0.1,
+          "offset": -273.1,
+          "range": [
+            -40,
+            900
+          ]
+        },
+        {
+          "cmd": "0178",
+          "start": 1,
+          "length": 2,
+          "scale": 0.1,
+          "offset": -40,
+          "range": [
+            -40,
+            900
+          ]
+        }
+      ],
+      "range": [
+        -40,
+        900
+      ]
     },
     {
       "group": "Engine",

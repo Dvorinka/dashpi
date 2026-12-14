@@ -1332,5 +1332,105 @@ class OptimizationTests(unittest.TestCase):
             self.assertEqual(s.frame, png)
 
 
+class CandidateProbe(unittest.TestCase):
+    """DPF-style sensors carry candidate DIDs; the poller binds the first plausible answer."""
+
+    def soot(self):
+        return next(p for p in cfg()["pids"] if p["name"] == "soot_calc")
+
+    def test_binds_extended_session_candidate_after_nrcs(self):
+        calls = []
+
+        class Src:
+            last_raw = "7F2231"
+
+            def query(self, _header, cmd, session=None):
+                calls.append((cmd, session))
+                if cmd == "0100":
+                    return bytes([0x80, 0x00, 0x00, 0x00])
+                if cmd == "22114F" and session == "ext":
+                    return (1850).to_bytes(2, "big")  # 18.50 g
+                return None
+
+        poller = Poller(Src(), [self.soot()], "7E0")
+        poller.focus = {"soot_calc"}
+        poller.tick(1.0)
+        self.assertEqual(poller.bound["soot_calc"]["cmd"], "22114F")
+        self.assertAlmostEqual(poller.values["soot_calc"][0], 18.5)
+        self.assertIn(("22114F", "ext"), calls)
+        poller.tick(10.0)  # due again, but probing happens once per connection
+        self.assertEqual([c for c, _ in calls].count("222609"), 1)
+
+    def test_implausible_value_is_skipped(self):
+        class Src:
+            last_raw = ""
+
+            def query(self, _header, cmd, session=None):
+                if cmd == "0100":
+                    return bytes([0x80, 0x00, 0x00, 0x00])
+                if cmd == "222609":
+                    return b"\xff\xff"  # signed -1 -> -0.01 g: outside [0, 80]
+                if cmd == "22208B":
+                    return (2000).to_bytes(2, "big")  # 20.0 g
+                return None
+
+        poller = Poller(Src(), [self.soot()], "7E0")
+        poller.tick(1.0)
+        self.assertEqual(poller.bound["soot_calc"]["cmd"], "22208B")
+        self.assertAlmostEqual(poller.values["soot_calc"][0], 20.0)
+
+    def test_all_candidates_fail_means_unsupported_and_no_reprobe(self):
+        calls = []
+
+        class Src:
+            last_raw = "7F2231"
+
+            def query(self, _header, cmd, session=None):
+                calls.append(cmd)
+                return bytes([0x80, 0x00, 0x00, 0x00]) if cmd == "0100" else None
+
+        soot = self.soot()
+        poller = Poller(Src(), [soot], "7E0")
+        poller.focus = {"soot_calc"}
+        poller.tick(1.0)
+        poller.tick(10.0)
+        self.assertEqual(poller.status_of(soot, 10.0), "unsupported")
+        self.assertEqual(calls.count("222609"), 1)
+
+    def test_not_answering_warning_deduped_across_reconfigure(self):
+        pids = [{"name": "soot_calc", "cmd": "22114F", "interval_s": 3, "length": 2, "scale": 0.01}]
+
+        class Src:
+            last_raw = "7F2231"
+
+            def query(self, _header, cmd):
+                return bytes([0x80, 0x00, 0x00, 0x00]) if cmd == "0100" else None
+
+        poller = Poller(Src(), pids, "7E0")
+        poller.focus = {"soot_calc"}
+        with self.assertLogs("dashpi.poller", level="WARNING") as cm:
+            for t in (1.0, 4.0, 7.0):
+                poller.tick(t)
+            poller.reconfigure(pids)  # phone save used to reset misses and re-warn
+            for t in (8.0, 11.0, 14.0):
+                poller.tick(t)
+        self.assertEqual(len(cm.records), 1)
+        self.assertIn("not answering (7F2231)", cm.output[0])
+
+    def test_validate_candidates(self):
+        from dashpi.config import validate_pid
+
+        good = validate_pid({"name": "soot_calc", "cmd": "22114F",
+                             "candidates": [{"cmd": "222609", "signed": True, "range": [0, 80]},
+                                            {"cmd": "22114f", "session": "ext", "range": [0, 80]}]})
+        self.assertEqual(good["candidates"][1]["cmd"], "22114F")
+        with self.assertRaises(ValueError):
+            validate_pid({"name": "soot_calc", "cmd": "22114F", "candidates": [{"cmd": "999999"}]})
+        with self.assertRaises(ValueError):
+            validate_pid({"name": "soot_calc", "cmd": "22114F", "candidates": [{"cmd": "222609", "session": "weird"}]})
+        with self.assertRaises(ValueError):
+            validate_pid({"name": "soot_calc", "cmd": "22114F", "range": [80, 0]})
+
+
 if __name__ == "__main__":
     unittest.main()

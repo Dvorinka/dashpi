@@ -133,6 +133,46 @@ def _names(d: dict, key: str, lo: int, hi: int, where: str) -> list:
     return v
 
 
+def _range(v, where: str) -> list:
+    if not isinstance(v, list) or len(v) != 2 or any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in v) or v[0] >= v[1]:
+        raise ValueError(f"{where}: range must be [min, max] numbers with min < max, got {v!r}")
+    return v
+
+
+def _candidates(cands, where: str) -> list:
+    """Alternative DIDs probed at connect time; the poller binds the first plausible answer.
+
+    Each candidate overrides the sensor's cmd/decode for testing. Whitelisted keys only,
+    so a phone-edited config cannot smuggle arbitrary fields into the poller.
+    """
+    if not isinstance(cands, list) or not 1 <= len(cands) <= 8:
+        raise ValueError(f"{where}: candidates must be a list of 1..8 objects")
+    out = []
+    for c in cands:
+        if not isinstance(c, dict):
+            raise ValueError(f"{where}: each candidate must be an object")
+        c = {k: c[k] for k in ("cmd", "header", "session", "start", "length", "scale", "offset", "signed", "range") if k in c}
+        ccmd = str(c.get("cmd", "")).upper().replace(" ", "")
+        if not ccmd or not valid_cmd(ccmd, PID_AT):
+            raise ValueError(f"{where}: candidate request must be a read (01xx, 09xx, 22xxxx) or ATRV, got {ccmd!r}")
+        c["cmd"] = ccmd
+        if "header" in c:
+            c["header"] = str(c["header"]).upper()
+            if not HEADER.fullmatch(c["header"]):
+                raise ValueError(f"{where}: candidate header must be an 11-bit CAN ID like 7E0")
+        if "session" in c and c["session"] not in ("ext", ""):
+            raise ValueError(f"{where}: candidate session must be 'ext' or empty")
+        for key, lo, hi in (("start", 0, 32), ("length", 1, 4), ("scale", -1e6, 1e6), ("offset", -1e6, 1e6)):
+            if key in c:
+                c[key] = _num(c, key, c[key], lo, hi, where)
+        if "signed" in c and not isinstance(c["signed"], bool):
+            raise ValueError(f"{where}: candidate signed must be true or false")
+        if "range" in c:
+            c["range"] = _range(c["range"], where)
+        out.append(c)
+    return out
+
+
 def validate_pid(p: dict) -> dict:
     if not isinstance(p, dict):
         raise ValueError("each sensor must be an object")
@@ -160,6 +200,10 @@ def validate_pid(p: dict) -> dict:
     for flag in ("signed", "enabled", "verify"):
         if not isinstance(p.get(flag, False), bool):
             raise ValueError(f"{where}: {flag} must be true or false")
+    if "range" in p:
+        p["range"] = _range(p["range"], where)
+    if "candidates" in p:
+        p["candidates"] = _candidates(p["candidates"], where)
     _str(p, "label", 10, where)
     _str(p, "title", 24, where)
     _str(p, "unit", 8, where)
