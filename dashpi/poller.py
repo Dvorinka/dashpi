@@ -227,5 +227,6 @@ class Poller:
             "last": {name: v for name, (v, _) in self.values.items()},  # for the offline card
             "health": {p["name"]: self.status_of(p, now) for p in self.pids},
             "errors": dict(self.errors),
+            "bound": {p["name"]: self.bound[p["name"]]["cmd"] for p in self.pids if p["name"] in self.bound},
             "supported": sorted(self.supported) if self.supported else [],
         }

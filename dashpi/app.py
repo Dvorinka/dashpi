@@ -15,7 +15,7 @@ from .elm327 import EcuOffline, Elm327, LinkError
 from .led import Led, state_for
 from .poller import Poller
 from .regenstats import RegenStats
-from .render import regen_active, render
+from .render import debounce_regen, regen_active, render
 
 log = logging.getLogger("dashpi")
 
@@ -70,6 +70,8 @@ class App:
         self.adapter_scan: dict | None = None
         self.scan: dict | None = None  # active DID scan: header, cmds, idx, hits, error
         self.regen = False  # hysteresis memory for temperature-inferred regen detection
+        self._regen_raw: bool | None = None  # last raw regen signal + when it last changed (debounce)
+        self._regen_raw_at = 0.0
         self.backoff, self.next_connect, self.next_render = 2.0, 0.0, 0.0
         self.last_frame, self.last_screen, self.last_beat = None, None, 0.0
         self._boot_mono = time.monotonic()
@@ -336,7 +338,10 @@ class App:
     def _draw(self, now: float, force: bool = False) -> None:
         snap = self.poller.snapshot(now, self.link_up, self.sim, self.searching)
         prev_regen = self.regen
-        regen = regen_active(snap["values"], self.cfg.get("regen", {}), prev=prev_regen)
+        raw_regen = regen_active(snap["values"], self.cfg.get("regen", {}), prev=prev_regen)
+        if raw_regen != self._regen_raw:
+            self._regen_raw, self._regen_raw_at = raw_regen, now
+        regen = debounce_regen(raw_regen, prev_regen, now, self._regen_raw_at)
         self.regen = regen  # hysteresis memory; offline frames evaluate False and reset it, which matches reality
         if snap["status"] in ("LIVE", "SIM"):  # never infer edges from stale or missing data
             rule = self.cfg.get("regen", {})

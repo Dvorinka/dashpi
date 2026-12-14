@@ -2,12 +2,15 @@
 
 import logging
 import re
+import time
 
 from .bt import LinkError
 
 __all__ = ["Elm327", "EcuOffline", "LinkError", "parse_response", "parse_volts", "parse_supported"]
 
 log = logging.getLogger(__name__)
+
+_last_offline_warn = 0.0  # monotonic time of the last ECU-offline marker warning (throttle)
 
 
 class EcuOffline(Exception):
@@ -34,7 +37,11 @@ def parse_response(cmd: str, text: str) -> bytes | None:
     lines = [ln for ln in lines if ln and ln != ">" and not ln.startswith("SEARCHING")]
     joined = " ".join(lines)
     if any(m in joined for m in OFFLINE_MARKERS):
-        log.warning("ECU offline marker on %s: %s", cmd, joined)
+        global _last_offline_warn
+        now = time.monotonic()
+        if now - _last_offline_warn >= 60.0:  # engine-off periods poll for minutes; warn once a minute, not per query
+            _last_offline_warn = now
+            log.warning("ECU offline marker on %s: %s", cmd, joined)
         raise EcuOffline(joined)
 
     hexstr = ""

@@ -578,8 +578,12 @@ class AppWithWeb(unittest.TestCase):
 
     def test_state_regen_switches_to_dpf_screen(self):
         self.app.cfg["display"]["screen"] = 1
-        time.sleep(2.5)
-        status, s = self.call("GET", "/api/state")
+        s = {}
+        for _ in range(40):  # regen start is debounced (10s of sustained high temp)
+            status, s = self.call("GET", "/api/state")
+            if s.get("regen"):
+                break
+            time.sleep(0.5)
         self.assertEqual(s["status"], "SIM")
         self.assertTrue(s["regen"])
         self.assertEqual(s["screen"], 0)  # regen_screen wins over the selected screen
@@ -1430,6 +1434,85 @@ class CandidateProbe(unittest.TestCase):
             validate_pid({"name": "soot_calc", "cmd": "22114F", "candidates": [{"cmd": "222609", "session": "weird"}]})
         with self.assertRaises(ValueError):
             validate_pid({"name": "soot_calc", "cmd": "22114F", "range": [80, 0]})
+
+
+class Enhancements(unittest.TestCase):
+    def test_debounce_regen_holds_flips(self):
+        from dashpi.render import debounce_regen
+
+        self.assertFalse(debounce_regen(True, False, 5.0, 0.0))  # start needs 10s stable
+        self.assertTrue(debounce_regen(True, False, 11.0, 0.0))
+        self.assertTrue(debounce_regen(False, True, 30.0, 11.0))  # finish needs 60s stable
+        self.assertFalse(debounce_regen(False, True, 72.0, 11.0))
+        self.assertTrue(debounce_regen(True, True, 100.0, 0.0))  # no flip pending
+
+    def test_offline_marker_warning_throttled(self):
+        from dashpi import elm327
+        from dashpi.elm327 import EcuOffline, parse_response
+
+        elm327._last_offline_warn = 0.0
+        with self.assertLogs("dashpi.elm327", level="WARNING") as cm:
+            for _ in range(3):
+                with self.assertRaises(EcuOffline):
+                    parse_response("010C", "CAN ERROR\r>")
+        self.assertEqual(len(cm.records), 1)
+
+    def test_snapshot_reports_bound_cmd(self):
+        class Src:
+            last_raw = ""
+
+            def query(self, _header, cmd, session=None):
+                if cmd == "0100":
+                    return bytes([0x80, 0x00, 0x00, 0x00])
+                if cmd == "222609":
+                    return (1234).to_bytes(2, "big")
+                return None
+
+        soot = next(p for p in cfg()["pids"] if p["name"] == "soot_calc")
+        poller = Poller(Src(), [soot], "7E0")
+        poller.tick(1.0)
+        self.assertEqual(poller.snapshot(1.0, True, False)["bound"], {"soot_calc": "222609"})
+
+    def test_apply_engine_profile_persists(self):
+        from dashpi.web import Shared
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "c.json")
+            s = Shared(cfg(), path, sim=True)
+            s.apply_profile("vag-ea189")
+            saved = json.loads(Path(path).read_text())
+            soot = next(p for p in saved["pids"] if p["name"] == "soot_calc")
+            self.assertEqual(soot["candidates"][0]["cmd"], "22114F")
+            self.assertEqual(soot["candidates"][0]["session"], "ext")
+            self.assertEqual(saved["engine_profile"], "vag-ea189")
+            s.apply_profile("generic")
+            saved = json.loads(Path(path).read_text())
+            soot = next(p for p in saved["pids"] if p["name"] == "soot_calc")
+            self.assertNotIn("candidates", soot)
+            with self.assertRaises(ValueError):
+                s.apply_profile("nope")
+
+    def test_preserve_config_merge(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("preserve_config", Path(__file__).parent.parent / "tools" / "preserve_config.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        seed = cfg()
+        old = copy.deepcopy(seed)
+        old["display"]["language"] = "cs"
+        old["display"]["rotate"] = 90
+        soot = next(p for p in old["pids"] if p["name"] == "soot_calc")
+        soot["candidates"] = [{"cmd": "22114F"}]  # stale pre-fix probing list
+        soot["enabled"] = True
+        old["pids"].append({"name": "my_custom", "cmd": "0105", "offset": -40})
+        merged = mod.merge(old, seed)
+        self.assertEqual(merged["display"]["language"], "cs")
+        self.assertEqual(merged["display"]["rotate"], 90)
+        self.assertIn("my_custom", [p["name"] for p in merged["pids"]])
+        soot = next(p for p in merged["pids"] if p["name"] == "soot_calc")
+        self.assertEqual(soot["candidates"][0]["cmd"], "222609")  # refreshed from seed
+        validate(merged)  # raises if the merge produced an invalid config
 
 
 if __name__ == "__main__":

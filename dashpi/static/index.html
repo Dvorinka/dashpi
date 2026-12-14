@@ -195,6 +195,11 @@ nav button.on { color: var(--text); }
 
   <h2 data-i18n="car_h">Car</h2>
   <div class="card stack"><p id="ecu-info" class="note" data-i18n="ecu_waiting">Waiting for the engine ECU.</p></div>
+  <div class="card stack">
+    <label class="f"><span data-i18n="engine_profile">Engine type</span><select id="engine-profile" data-testid="engine-profile"></select></label>
+    <button type="button" class="btn" id="engine-apply" data-testid="engine-apply" data-i18n="engine_apply">Apply engine type</button>
+    <p class="note" data-i18n="engine_profile_note">Sets which DPF data IDs are probed for soot, temperature and distance since regen. The first ID that answers plausibly is used; the bound ID shows next to the ECU status above. Saved permanently.</p>
+  </div>
 
   <h2 data-i18n="scan_h">Scan for data IDs</h2>
   <div class="card stack">
@@ -319,6 +324,10 @@ const I18N = {
     "ecu_waiting": "Waiting for the engine ECU.",
     "ecu_waiting_ign": "Waiting for the engine ECU (ignition on).",
     "ecu_supported": "The engine ECU reports {n} standard values. Sensors it lacks are skipped automatically.",
+    "engine_profile": "Engine type",
+    "engine_apply": "Apply engine type",
+    "engine_profile_note": "Sets which DPF data IDs are probed for soot, temperature and distance since regen. The first ID that answers plausibly is used; the bound ID shows next to the ECU status above. Saved permanently.",
+    "engine_applied": "Engine type applied: {id}",
     "scan_h": "Scan for data IDs",
     "scan_intro": "Asks the engine ECU about a range of data IDs and lists everything that answers. This is how you find your car's soot and regeneration values: scan with the ignition on, then compare the numbers with VCDS, OBDeleven or a scan tool. Polling keeps running in the background; a full range takes a few minutes.",
     "ecu_header": "ECU header",
@@ -500,6 +509,10 @@ const I18N = {
     "ecu_waiting": "Čekám na řídicí jednotku motoru.",
     "ecu_waiting_ign": "Čekám na řídicí jednotku motoru (zapnuté zapalování?).",
     "ecu_supported": "Řídicí jednotka hlásí {n} standardních hodnot. Chybějící senzory se automaticky přeskočí.",
+    "engine_profile": "Typ motoru",
+    "engine_apply": "Použít typ motoru",
+    "engine_profile_note": "Nastaví, která datová ID DPF se zkoušejí pro saze, teplotu a kilometry od regenerace. Použije se první ID, které věrohodně odpoví; navázané ID se zobrazuje u stavu řídicí jednotky výše. Ukládá se trvale.",
+    "engine_applied": "Typ motoru použit: {id}",
     "scan_h": "Skenovat datová ID",
     "scan_intro": "Dotáže se řídicí jednotky na rozsah datových ID a vypíše vše, co odpoví. Takto najdete hodnoty sazí a regenerace pro vaše auto: skenujte se zapnutým zapalováním a čísla porovnejte s VCDS, OBDeleven nebo diagnostikou. Čtení běží na pozadí; celý rozsah trvá několik minut.",
     "ecu_header": "Hlavička ŘJ",
@@ -784,7 +797,7 @@ function onState(s) {
     return h("div", { class: "card tile" + (it.alert ? " alert" : "") },
       h("div", { class: "top" }, icon(it.icon), label),
       h("div", { class: "val" + (it.old ? " old" : "") }, it.text, it.unit ? h("small", {}, it.unit) : null),
-      hCls !== undefined ? h("span", { class: "badge " + hCls, title: it.error || "" }, hText) : null);
+      hCls !== undefined ? h("span", { class: "badge " + hCls, title: [it.error, it.cmd].filter(Boolean).join(" · ") }, hText) : null);
   }));
   renderScreenChips();
   renderAdapter();
@@ -1034,7 +1047,7 @@ function updateSensorLive() {
       b.textContent = hCls !== undefined
         ? (it.health === "nodata" && it.error ? `${t("health_nodata")} (${it.error})` : t("health_" + it.health))
         : "";
-      b.title = it.error || "";
+      b.title = [it.error, it.cmd].filter(Boolean).join(" · ");
       b.className = "badge " + (hCls || "");
       b.hidden = hCls === undefined;
     }
@@ -1090,6 +1103,8 @@ function renderAll(openName) {
 async function loadConfig() {
   const [c, l] = await Promise.all([api("/api/config"), api("/api/library")]);
   icons = c.icons; library = l.library; sensorI18n = l.sensor_i18n || {}; draft = c.config;
+  engineProfiles = l.profiles || [];
+  renderEngineProfiles(l.engine_profile || draft.engine_profile || "vag-ea288");
   draft.regen = draft.regen || {};
   savedJson = JSON.stringify(draft);
   applyStaticI18n();
@@ -1102,6 +1117,24 @@ async function loadConfig() {
 
 // ---------- car: adapter ----------
 let adapterScanJson = "";
+let engineProfiles = [];
+
+function renderEngineProfiles(current) {
+  const sel = $("engine-profile");
+  if (!sel) return;
+  sel.replaceChildren(...engineProfiles.map((p) => h("option", { value: p.id }, p.labels[lang()] || p.labels.en || p.id)));
+  if (current) sel.value = current;
+}
+
+$("engine-apply").addEventListener("click", async () => {
+  const id = $("engine-profile").value;
+  if (!id) return;
+  try {
+    await api("/api/profile", { method: "POST", body: JSON.stringify({ id }) });
+    toast(t("engine_applied", { id }));
+    await loadConfig();
+  } catch (e) { toast(e.message, true); }
+});
 
 function syncAdapterForm() {
   const b = draft?.bluetooth || {};
@@ -1122,7 +1155,11 @@ function renderAdapter() {
   errEl.hidden = !err;
   errEl.textContent = err;
   const sup = state.supported || [];
-  $("ecu-info").textContent = sup.length ? t("ecu_supported", { n: sup.length }) : t("ecu_waiting_ign");
+  let ecuText = sup.length ? t("ecu_supported", { n: sup.length }) : t("ecu_waiting_ign");
+  const bound = (state.items || []).filter((i) => i.cmd && (i.name === "soot_calc" || i.name === "dpf_temp" || i.name === "km_since_regen"))
+    .map((i) => `${i.name}: ${i.cmd}`).join(" · ");
+  if (bound) ecuText += " " + bound + ".";
+  $("ecu-info").textContent = ecuText;
 }
 
 function bars(rssi) {

@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import logs
 from .config import HEADER, MAC, PROBE_AT, save_config, scan_cmds, valid_cmd, validate
 from .icons import ICONS, icon_png
-from .library import LIBRARY, SENSOR_I18N, sensor_label
+from .library import ENGINE_PROFILES, LIBRARY, SENSOR_I18N, sensor_label
 from .render import fmt, is_alert
 
 log = logging.getLogger(__name__)
@@ -72,6 +72,24 @@ class Shared:
     def set_adapter(self, address: str, kind: str, name: str) -> dict:
         new = self.config()
         new["bluetooth"].update(mac=address, kind=kind, name=name)
+        return self._commit(new)
+
+    def apply_profile(self, profile_id: str) -> dict:
+        """Stamp an engine family's DPF candidate sets onto the matching sensors and persist."""
+        prof = ENGINE_PROFILES.get(profile_id)
+        if not prof:
+            raise ValueError(f"unknown engine profile {profile_id!r}")
+        new = self.config()
+        for p in new["pids"]:
+            cands = prof["sensors"].get(p["name"])
+            if cands is None:
+                continue
+            if cands:
+                p["candidates"] = copy.deepcopy(cands)
+            else:
+                p.pop("candidates", None)  # empty set: family has no such DID, sensor reports unsupported
+        new["engine_profile"] = profile_id
+        log.info("engine profile applied: %s", profile_id)
         return self._commit(new)
 
     def submit(self, job: dict, timeout: float) -> dict:
@@ -130,7 +148,7 @@ class Shared:
             text, unit = fmt(p, snap["last"].get(p["name"]) if old else v, units)
             item = {"name": p["name"], "label": sensor_label(p, lang), "icon": p.get("icon", ""),
                     "text": text, "unit": unit, "alert": is_alert(p, v), "verify": p.get("verify", False),
-                    "health": health, "old": old}
+                    "health": health, "old": old, "cmd": snap.get("bound", {}).get(p["name"], p.get("cmd", ""))}
             if health == "nodata" and (err := errors.get(p["name"])):
                 item["error"] = err
             items.append(item)
@@ -212,7 +230,9 @@ def make_handler(shared: Shared):
             elif path == "/api/config":
                 self._json(200, {"config": shared.config(), "icons": list(ICONS)})
             elif path == "/api/library":
-                self._json(200, {"library": LIBRARY, "sensor_i18n": SENSOR_I18N})
+                profiles = [{"id": pid, "labels": p["labels"]} for pid, p in ENGINE_PROFILES.items()]
+                self._json(200, {"library": LIBRARY, "sensor_i18n": SENSOR_I18N, "profiles": profiles,
+                                 "engine_profile": shared.config().get("engine_profile", "vag-ea288")})
             elif path == "/api/logs":
                 qs = parse_qs(urlsplit(self.path).query)
                 try:
@@ -305,6 +325,12 @@ def make_handler(shared: Shared):
                 if not HEADER.fullmatch(header) or not valid_cmd(cmd, PROBE_AT):
                     return self._json(400, {"error": "read-only requests only: 01xx, 09xx, 22xxxx, ATRV, ATI, ATDP"})
                 self._json(200, {"header": header, "cmd": cmd, **shared.submit({"kind": "probe", "header": header, "cmd": cmd}, 15)})
+            elif path == "/api/profile":
+                profile_id = str(body.get("id", ""))
+                try:
+                    self._commit(lambda: shared.apply_profile(profile_id))
+                except ValueError as e:
+                    return self._json(400, {"error": str(e)})
             elif path == "/api/adapter/scan":
                 log.info("web: adapter scan requested")
                 self._json(200, shared.submit({"kind": "scan"}, 60))

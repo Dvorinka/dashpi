@@ -110,6 +110,19 @@ def regen_active(values: dict, rule: dict, prev: bool = False) -> bool:
     return temp >= (off if prev else on)
 
 
+def debounce_regen(raw: bool, prev: bool, now: float, changed_at: float) -> bool:
+    """Hold a regen-state flip until the raw signal has been stable: 10s to start, 60s to finish.
+
+    Exhaust temperature swings around the thresholds during a real regen (load changes,
+    post-injection pulses), which otherwise splits one regen into START/FINISH pairs
+    seconds apart. `changed_at` is when `raw` last changed value.
+    """
+    if raw == prev:
+        return prev
+    hold = 10.0 if raw else 60.0
+    return raw if now - changed_at >= hold else prev
+
+
 def title_of(screen: dict, pid: dict, lang: str = "en") -> str:
     return (screen.get("title") or sensor_title(pid, lang)).upper()
 
